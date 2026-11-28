@@ -146,7 +146,7 @@
     .btn-warning { background: var(--warning-bg); border-color: var(--warning); color: var(--text); }
     .btn-accent { background: var(--accent); border-color: var(--accent); color: #fff; }
 
-    select, input[type="text"], input[type="number"], input[type="date"], textarea {
+    select, input[type="text"], input[type="number"], input[type="date"], input[type="password"], textarea {
       background: var(--surface);
       color: var(--text);
       border: 1px solid var(--border);
@@ -522,7 +522,7 @@
     }
     .toast.show { opacity: 1; transform: translateY(0); }
 
-    /* PANTALLA DE BLOQUEO POR CONTRASEÑA */
+    /* PANTALLA DE BLOQUEO POR CONTRASEÑA / FACE ID */
     .lock-screen {
       display: none;
       position: fixed;
@@ -563,18 +563,25 @@
 </head>
 <body class="privacy-masked">
 
-  <!-- PANTALLA DE BLOQUEO POR CONTRASEÑA -->
+  <!-- PANTALLA DE BLOQUEO POR CONTRASEÑA Y FACE ID -->
   <div id="app-lock-screen" class="lock-screen">
     <div class="lock-card">
       <div class="brand-badge" style="width:44px;height:44px;font-size:1.3rem;margin:0 auto 10px;">🔒</div>
       <h3 style="margin-bottom:4px;">Contabilidad Protegida</h3>
-      <p class="text-muted" style="font-size:0.84rem;margin-bottom:16px;">Introduce tu contraseña para desbloquear la aplicación.</p>
+      <p class="text-muted" style="font-size:0.84rem;margin-bottom:14px;">Usa Face ID o introduce tu contraseña para entrar.</p>
+
+      <div id="faceid-unlock-box" style="display:none;margin-bottom:12px;">
+        <button type="button" id="btn-unlock-faceid" class="btn btn-accent" style="width:100%;padding:11px;font-size:0.95rem;">
+          👤 Desbloquear con Face ID
+        </button>
+      </div>
+
       <form id="unlock-form">
         <div class="form-group" style="text-align:left;">
           <input type="password" id="unlock-password-input" placeholder="Contraseña..." autocomplete="current-password" required style="width:100%;padding:10px 12px;font-size:1rem;" />
         </div>
         <div id="unlock-error-msg" class="text-danger" style="font-size:0.8rem;min-height:18px;margin-bottom:8px;"></div>
-        <button type="submit" class="btn btn-primary" style="width:100%;padding:10px;font-size:0.95rem;">Desbloquear</button>
+        <button type="submit" class="btn btn-primary" style="width:100%;padding:10px;font-size:0.95rem;">Entrar con Contraseña</button>
       </form>
     </div>
   </div>
@@ -945,25 +952,15 @@
         <div class="grid-3" id="rule602020-grid" style="margin-bottom:0;"></div>
       </div>
 
-      <div class="grid-2">
-        <div class="card" style="margin-bottom:0;">
-          <div class="card-header">
-            <span class="card-title">🎯 Meta de Ahorro Anual (<span id="goal-year-label"></span>)</span>
-            <button type="button" class="btn btn-sm btn-primary" id="btn-edit-savings-goal">Editar Objetivo</button>
-          </div>
-          <div id="savings-goal-box"></div>
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">🎯 Meta de Ahorro Anual (<span id="goal-year-label"></span>)</span>
+          <button type="button" class="btn btn-sm btn-primary" id="btn-edit-savings-goal">Editar Objetivo</button>
         </div>
-
-        <div class="card" style="margin-bottom:0;">
-          <div class="card-header">
-            <span class="card-title">🟦 Cupo de Días Azules (<span id="blue-days-year-label"></span>)</span>
-            <button type="button" class="btn btn-sm btn-primary" id="btn-edit-blue-days">✎ Editar Cupo</button>
-          </div>
-          <div id="blue-days-box"></div>
-        </div>
+        <div id="savings-goal-box"></div>
       </div>
 
-      <div class="card" style="margin-top:14px;">
+      <div class="card">
         <div class="card-header">
           <span class="card-title">📈 Intereses Remunerados (<span id="interest-year-label"></span>)</span>
           <button type="button" class="btn btn-sm btn-primary" id="btn-add-interest-col">+ Añadir Cuenta</button>
@@ -1020,13 +1017,13 @@
 
       <div class="card" style="margin-top:14px;">
         <div class="card-header">
-          <span class="card-title">🔒 Seguridad y Contraseña de Acceso</span>
+          <span class="card-title">🔒 Seguridad, Contraseña y Face ID</span>
           <span id="security-status-badge" class="badge badge-tag">Sin contraseña</span>
         </div>
         <p class="text-muted" style="font-size:0.84rem;margin-bottom:12px;">
-          Protege el acceso a tu contabilidad con una contraseña. Se guarda cifrada (SHA-256) y se sincroniza con Google Drive.
+          Protege tu contabilidad con contraseña (sincronizada en Drive) y activa <strong>Face ID / Touch ID</strong> en este dispositivo para entrar con un toque.
         </p>
-        <form id="security-settings-form" style="max-width:440px;">
+        <form id="security-settings-form" style="max-width:480px;">
           <div class="form-row">
             <div class="form-group">
               <label>Nueva Contraseña / PIN</label>
@@ -1045,8 +1042,10 @@
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
             <button type="submit" class="btn btn-primary">Guardar Contraseña</button>
+            <button type="button" class="btn btn-accent" id="btn-setup-faceid" style="display:none;">👤 Activar Face ID / Touch ID</button>
             <button type="button" class="btn btn-danger" id="btn-remove-password" style="display:none;">Quitar Contraseña</button>
           </div>
+          <div id="faceid-device-status" class="text-muted" style="font-size:0.8rem;margin-top:8px;"></div>
         </form>
       </div>
     </section>
@@ -1184,6 +1183,7 @@
     const GDRIVE_CLIENT_KEY = "contabilidad_gdrive_client_id";
     const GDRIVE_HINT_KEY = "contabilidad_gdrive_user_hint";
     const PANEL_VIS_KEY = "contabilidad_panels_visibility_v1";
+    const FACEID_CRED_KEY = "contabilidad_faceid_cred_id_v1";
     const GDRIVE_FILE_NAME = "Contabilidad_Sync.json";
     const GDRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file email profile";
     const MONTHS_ES = [
@@ -1423,7 +1423,9 @@
     let gdriveFileId = null;
     let gdriveSyncTimer = null;
     let isAppUnlocked = false;
+    let faceIdSupportedOnDevice = false;
 
+    /* SEGURIDAD: CONTRASEÑA + FACE ID / TOUCH ID (WEBAUTHN) */
     async function hashPasswordSha256(plainText) {
       const msgBuffer = new TextEncoder().encode(String(plainText));
       if (window.crypto && window.crypto.subtle) {
@@ -1438,6 +1440,114 @@
       return "fallback_" + Math.abs(h).toString(16);
     }
 
+    function bufferToBase64Url(buf) {
+      const bytes = new Uint8Array(buf);
+      let str = "";
+      for (let i = 0; i < bytes.byteLength; i++) str += String.fromCharCode(bytes[i]);
+      return btoa(str).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    }
+
+    function base64UrlToBuffer(b64url) {
+      const b64 = b64url.replace(/-/g, "+").replace(/_/g, "/");
+      const pad = b64.length % 4 ? "=".repeat(4 - (b64.length % 4)) : "";
+      const bin = atob(b64 + pad);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return bytes.buffer;
+    }
+
+    async function checkFaceIdAvailability() {
+      try {
+        if (window.PublicKeyCredential && typeof PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable === "function") {
+          faceIdSupportedOnDevice = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+        }
+      } catch (e) {
+        faceIdSupportedOnDevice = false;
+      }
+      renderSecuritySettings();
+      if (hasConfiguredPassword() && !isAppUnlocked && getSavedFaceIdCredentialId()) {
+        const box = document.getElementById("faceid-unlock-box");
+        if (box) box.style.display = "block";
+      }
+    }
+
+    function getSavedFaceIdCredentialId() {
+      return safeStorageGet(FACEID_CRED_KEY) || "";
+    }
+
+    async function registerFaceIdCredential() {
+      if (!faceIdSupportedOnDevice || !navigator.credentials) {
+        showToast("Face ID / Touch ID no disponible en este navegador");
+        return;
+      }
+      try {
+        const challenge = new Uint8Array(32);
+        window.crypto.getRandomValues(challenge);
+        const userId = new Uint8Array(16);
+        window.crypto.getRandomValues(userId);
+
+        const cred = await navigator.credentials.create({
+          publicKey: {
+            challenge,
+            rp: { name: "Contabilidad Personal" },
+            user: {
+              id: userId,
+              name: "usuario@contabilidad.local",
+              displayName: "Titular Contabilidad"
+            },
+            pubKeyCredParams: [
+              { type: "public-key", alg: -7 },
+              { type: "public-key", alg: -257 }
+            ],
+            authenticatorSelection: {
+              authenticatorAttachment: "platform",
+              userVerification: "required"
+            },
+            timeout: 60000
+          }
+        });
+
+        if (cred && cred.rawId) {
+          const credIdB64 = bufferToBase64Url(cred.rawId);
+          safeStorageSet(FACEID_CRED_KEY, credIdB64);
+          renderSecuritySettings();
+          showToast("Face ID / Touch ID activado en este dispositivo");
+        }
+      } catch (err) {
+        showToast("No se pudo activar Face ID: " + (err.message || "Cancelado"));
+      }
+    }
+
+    async function authenticateWithFaceId() {
+      const credIdB64 = getSavedFaceIdCredentialId();
+      if (!credIdB64 || !navigator.credentials) return false;
+      const errEl = document.getElementById("unlock-error-msg");
+      if (errEl) errEl.textContent = "";
+      try {
+        const challenge = new Uint8Array(32);
+        window.crypto.getRandomValues(challenge);
+        const assertion = await navigator.credentials.get({
+          publicKey: {
+            challenge,
+            allowCredentials: [{
+              type: "public-key",
+              id: base64UrlToBuffer(credIdB64)
+            }],
+            userVerification: "required",
+            timeout: 60000
+          }
+        });
+        if (assertion) {
+          unlockAppScreen();
+          showToast("Desbloqueado con Face ID");
+          return true;
+        }
+      } catch (err) {
+        if (errEl) errEl.textContent = "Face ID cancelado o no reconocido. Usa tu contraseña.";
+      }
+      return false;
+    }
+
     function hasConfiguredPassword() {
       return Boolean(state && state.security && state.security.hash);
     }
@@ -1448,11 +1558,14 @@
       const screen = document.getElementById("app-lock-screen");
       const inp = document.getElementById("unlock-password-input");
       const err = document.getElementById("unlock-error-msg");
+      const faceBox = document.getElementById("faceid-unlock-box");
       if (err) err.textContent = "";
       if (inp) inp.value = "";
+      if (faceBox) {
+        faceBox.style.display = getSavedFaceIdCredentialId() ? "block" : "none";
+      }
       if (screen) {
         screen.classList.add("open");
-        setTimeout(() => inp && inp.focus(), 60);
       }
     }
 
@@ -1464,17 +1577,37 @@
 
     function renderSecuritySettings() {
       const hasPwd = hasConfiguredPassword();
+      const hasFaceId = Boolean(getSavedFaceIdCredentialId());
       const badge = document.getElementById("security-status-badge");
       const removeBtn = document.getElementById("btn-remove-password");
+      const faceIdBtn = document.getElementById("btn-setup-faceid");
+      const faceIdStatus = document.getElementById("faceid-device-status");
       const lockNowBtn = document.getElementById("btn-lock-now");
       const lockOnHideChk = document.getElementById("sec-lock-on-hide");
 
       if (badge) {
-        badge.textContent = hasPwd ? "Protegida con contraseña" : "Sin contraseña";
+        badge.textContent = hasPwd
+          ? (hasFaceId ? "Contraseña + Face ID activos" : "Protegida con contraseña")
+          : "Sin contraseña";
         badge.style.color = hasPwd ? "var(--success)" : "";
       }
       if (removeBtn) removeBtn.style.display = hasPwd ? "inline-flex" : "none";
       if (lockNowBtn) lockNowBtn.style.display = hasPwd ? "inline-flex" : "none";
+      if (faceIdBtn) {
+        faceIdBtn.style.display = (hasPwd && faceIdSupportedOnDevice) ? "inline-flex" : "none";
+        faceIdBtn.textContent = hasFaceId ? "👤 Reconfigurar Face ID" : "👤 Activar Face ID / Touch ID";
+      }
+      if (faceIdStatus) {
+        if (!hasPwd) {
+          faceIdStatus.textContent = "Guarda primero una contraseña de respaldo para habilitar Face ID.";
+        } else if (hasFaceId) {
+          faceIdStatus.textContent = "✅ Face ID / Touch ID activo en este teléfono.";
+        } else if (faceIdSupportedOnDevice) {
+          faceIdStatus.textContent = "Tu dispositivo admite Face ID / Touch ID. Pulsa el botón morado para activarlo.";
+        } else {
+          faceIdStatus.textContent = "Este navegador o equipo no dispone de sensor biométrico compatible.";
+        }
+      }
       if (lockOnHideChk && state.security) {
         lockOnHideChk.checked = state.security.lockOnHide !== false;
       }
@@ -2480,7 +2613,6 @@
       const yData = getYearData(selectedYear);
       const monthRows = getMonthTxRows(selectedYear, selectedMonth);
 
-      // Cálculo sistema 60 / 20 / 20
       const baseMode = document.getElementById("rule602020-base-mode")?.value || "month_income";
       const monthIncome = monthRows
         .filter(r => !isTransferRow(r) && (Number(r[7]) || 0) > 0)
@@ -2489,9 +2621,9 @@
       const refNomina = Number(yData.prevDecNomina) || monthIncome;
       const baseAmount = baseMode === "prev_dec_nomina" ? refNomina : monthIncome;
 
-      let needsSpent = 0;   // 60%: Gastos_Fijos (excepto Ahorro/Traspaso), Supermercado, Coche, Salud, Seguros
-      let wantsSpent = 0;   // 20%: Ocio, Compras
-      let actualSaved = 0;  // 20%: Subcategoría Ahorro o balance positivo
+      let needsSpent = 0;
+      let wantsSpent = 0;
+      let actualSaved = 0;
 
       monthRows.forEach(r => {
         const cat = String(r[2] || "");
@@ -2567,7 +2699,6 @@
         </div>
       `;
 
-      // Objetivo anual
       const goal = Number(yData.savingsGoal) || 7200;
       const savedInYear = yData.tx
         .filter(r => String(r[3] || "").toLowerCase() === "ahorro")
@@ -2943,11 +3074,21 @@
       const savedTheme = safeStorageGet(THEME_MODE_KEY) || "system";
       applyThemeMode(savedTheme, false);
 
+      checkFaceIdAvailability();
+
       if (hasConfiguredPassword()) {
         lockAppScreen();
       } else {
         isAppUnlocked = true;
       }
+
+      document.getElementById("btn-unlock-faceid").addEventListener("click", () => {
+        authenticateWithFaceId();
+      });
+
+      document.getElementById("btn-setup-faceid").addEventListener("click", () => {
+        registerFaceIdCredential();
+      });
 
       document.getElementById("unlock-form").addEventListener("submit", async (e) => {
         e.preventDefault();
@@ -3014,9 +3155,10 @@
       document.getElementById("btn-remove-password").addEventListener("click", () => {
         state.security = null;
         isAppUnlocked = true;
+        try { localStorage.removeItem(FACEID_CRED_KEY); } catch (e) {}
         saveState();
         renderSecuritySettings();
-        showToast("Contraseña eliminada");
+        showToast("Contraseña y Face ID eliminados");
       });
 
       document.getElementById("btn-theme-toggle").addEventListener("click", () => {
