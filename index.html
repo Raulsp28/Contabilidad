@@ -822,6 +822,7 @@
             <thead>
               <tr>
                 <th>Cuenta</th>
+                <th class="num">Saldo Inicial (€)</th>
                 <th class="num">Saldo Mes Activo (<span id="acc-list-month"></span>)</th>
                 <th>Visible en Movimientos</th>
                 <th class="num">Acciones</th>
@@ -836,19 +837,22 @@
         <div class="card-header">
           <span class="card-title">Historial de Saldos por Cuenta (<span id="accounts-year-label"></span>)</span>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm" id="btn-toggle-accounts-history">👁️ Ocultar Historial</button>
             <button type="button" class="btn btn-primary btn-sm" id="btn-copy-prev-month-balances">Copiar saldos mes anterior</button>
           </div>
         </div>
-        <p class="text-muted" style="font-size:0.8rem;margin-bottom:10px;">
-          Edita directamente cualquier celda para actualizar el saldo real de cada cuenta al cierre de cada mes.
-        </p>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr id="accounts-history-head"></tr>
-            </thead>
-            <tbody id="accounts-history-body"></tbody>
-          </table>
+        <div id="accounts-history-body-wrap">
+          <p class="text-muted" style="font-size:0.8rem;margin-bottom:10px;">
+            Edita directamente cualquier celda para actualizar el saldo real de cada cuenta al cierre de cada mes.
+          </p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr id="accounts-history-head"></tr>
+              </thead>
+              <tbody id="accounts-history-body"></tbody>
+            </table>
+          </div>
         </div>
       </div>
     </section>
@@ -1355,6 +1359,7 @@
           "Visa Pass": { startDay: 22, startMonth: 1, endDay: 21, endMonth: 2 }
         },
         accountKeys: ["Caixabank", "Trade Rep", "Bankinter", "Bbva", "Openbank", "Revolut", "ING", "Efectivo"],
+        initialBalances: {},
         visibleSummaryAccounts: ["Caixabank", "Trade Rep", "Bbva", "Efectivo"],
         visibleAccountKeys: ["Caixabank", "Trade Rep", "Bankinter", "Bbva", "Openbank", "Revolut", "Efectivo"],
         showSharedChipInTx: true,
@@ -1425,6 +1430,7 @@
           methodAccountLinks: raw.methodAccountLinks || base.methodAccountLinks,
           cardCycles: raw.cardCycles || base.cardCycles,
           accountKeys: Array.isArray(raw.accountKeys) && raw.accountKeys.length ? raw.accountKeys : base.accountKeys,
+          initialBalances: (raw.initialBalances && typeof raw.initialBalances === "object") ? raw.initialBalances : {},
           visibleSummaryAccounts: Array.isArray(raw.visibleSummaryAccounts) ? raw.visibleSummaryAccounts : (Array.isArray(raw.accountKeys) ? raw.accountKeys : base.visibleSummaryAccounts),
           visibleAccountKeys: Array.isArray(raw.visibleAccountKeys) ? raw.visibleAccountKeys : (Array.isArray(raw.accountKeys) ? raw.accountKeys : base.visibleAccountKeys),
           showSharedChipInTx: raw.showSharedChipInTx !== false,
@@ -1479,10 +1485,11 @@
       try {
         const obj = JSON.parse(safeStorageGet(PANEL_VIS_KEY) || "{}");
         return {
-          showTxAccsCards: obj.showTxAccsCards !== false
+          showTxAccsCards: obj.showTxAccsCards !== false,
+          showAccountsHistory: obj.showAccountsHistory !== false
         };
       } catch (e) {
-        return { showTxAccsCards: true };
+        return { showTxAccsCards: true, showAccountsHistory: true };
       }
     }
 
@@ -1763,11 +1770,9 @@
       const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
       const useDark = mode === "dark" || (mode === "system" && prefersDark);
       document.body.classList.toggle("dark", useDark);
-      const btn = document.getElementById("btn-theme-toggle");
-      if (btn) btn.textContent = mode === "system" ? "🌓" : (mode === "dark" ? "🌙" : "☀️");
     }
 
-    function saveState(triggerCloud = true) {
+    function saveState(triggerCloud = true, immediateCloud = false) {
       state._isVirgin = false;
       state.activeYear = String(selectedYear);
       state.lastUpdated = new Date().toISOString();
@@ -1777,7 +1782,11 @@
 
       if (triggerCloud && gdriveAccessToken) {
         clearTimeout(gdriveSyncTimer);
-        gdriveSyncTimer = setTimeout(() => uploadToGoogleDrive(true), 1200);
+        if (immediateCloud) {
+          uploadToGoogleDrive(true);
+        } else {
+          gdriveSyncTimer = setTimeout(() => uploadToGoogleDrive(true), 600);
+        }
       }
     }
 
@@ -1941,7 +1950,9 @@
       const yData = getYearData(year);
       const mNum = monthIdx + 1;
       const monthHist = yData.accountsHistory.find(r => Number(r.month) === mNum) || {};
-      const baseHistBalance = Number(monthHist[accKey]) || 0;
+      const initBal = Number((state.initialBalances || {})[accKey]) || 0;
+      const hasHistValue = Object.prototype.hasOwnProperty.call(monthHist, accKey) && Number(monthHist[accKey]) !== 0;
+      const baseHistBalance = hasHistValue ? Number(monthHist[accKey]) : initBal;
 
       const linkedMethods = Object.entries(state.methodAccountLinks || {})
         .filter(([, targetAcc]) => String(targetAcc).toLowerCase() === String(accKey).toLowerCase())
@@ -1960,7 +1971,7 @@
         }
       });
 
-      const bankBalance = baseHistBalance + directMovementsDelta;
+      const bankBalance = Number((baseHistBalance + directMovementsDelta).toFixed(2));
 
       linkedMethods.forEach(methodName => {
         const spent = monthRows
@@ -1969,9 +1980,10 @@
         cardsSpent += spent;
       });
 
-      const netBalance = bankBalance - cardsSpent;
+      const netBalance = Number((bankBalance - cardsSpent).toFixed(2));
       return {
         accKey,
+        initBal,
         bankBalance,
         cardsSpent,
         netBalance,
@@ -2367,17 +2379,28 @@
       document.getElementById("acc-list-month").textContent = MONTHS_ES[selectedMonth];
       const yData = getYearData(selectedYear);
       const accKeys = state.accountKeys || [];
-      const mNum = selectedMonth + 1;
-      const monthHist = yData.accountsHistory.find(r => Number(r.month) === mNum) || {};
+
+      const histToggleBtn = document.getElementById("btn-toggle-accounts-history");
+      const histBodyWrap = document.getElementById("accounts-history-body-wrap");
+      if (histToggleBtn) {
+        histToggleBtn.textContent = panelVis.showAccountsHistory ? "👁️ Ocultar Historial" : "👁️ Mostrar Historial";
+      }
+      if (histBodyWrap) {
+        histBodyWrap.style.display = panelVis.showAccountsHistory ? "block" : "none";
+      }
 
       const manageBody = document.getElementById("accounts-manage-body");
       manageBody.innerHTML = accKeys.map(accKey => {
-        const bal = Number(monthHist[accKey]) || 0;
+        const summary = getUnifiedAccountSummary(accKey, selectedYear, selectedMonth);
         const inTx = (state.visibleAccountKeys || []).includes(accKey);
         return `
           <tr>
             <td><strong>${escapeHtml(accKey)}</strong></td>
-            <td class="num text-primary" style="font-weight:700;">${formatEUR(bal)}</td>
+            <td class="num">
+              <input type="number" step="0.01" class="cell-num-input" value="${summary.initBal || ""}" placeholder="0"
+                onchange="updateAccountInitialBalance('${escapeAttr(accKey)}', this.value)" />
+            </td>
+            <td class="num text-primary" style="font-weight:700;">${formatEUR(summary.bankBalance)}</td>
             <td>
               <input type="checkbox" ${inTx ? "checked" : ""} onchange="toggleAccountVisFlag('${escapeAttr(accKey)}', this.checked)" />
             </td>
@@ -2420,6 +2443,16 @@
       }).join("");
     }
 
+    function updateAccountInitialBalance(accKey, val) {
+      if (!state.initialBalances || typeof state.initialBalances !== "object") {
+        state.initialBalances = {};
+      }
+      state.initialBalances[accKey] = parseFloat(val) || 0;
+      saveState(true, true);
+      renderAll();
+      showToast(`Saldo inicial de ${accKey} actualizado`);
+    }
+
     function toggleAccountVisFlag(accKey, checked) {
       if (!Array.isArray(state.visibleAccountKeys)) state.visibleAccountKeys = [];
       if (checked && !state.visibleAccountKeys.includes(accKey)) {
@@ -2441,6 +2474,10 @@
       }
 
       state.accountKeys = state.accountKeys.map(k => k === oldName ? clean : k);
+      if (state.initialBalances && Object.prototype.hasOwnProperty.call(state.initialBalances, oldName)) {
+        state.initialBalances[clean] = state.initialBalances[oldName];
+        delete state.initialBalances[oldName];
+      }
       state.visibleSummaryAccounts = (state.visibleSummaryAccounts || []).map(k => k === oldName ? clean : k);
       state.visibleAccountKeys = (state.visibleAccountKeys || []).map(k => k === oldName ? clean : k);
 
@@ -2465,6 +2502,7 @@
     function deleteAccountColumn(accKey) {
       if (!confirm(`¿Eliminar la cuenta "${accKey}" y su columna del historial?`)) return;
       state.accountKeys = state.accountKeys.filter(k => k !== accKey);
+      if (state.initialBalances) delete state.initialBalances[accKey];
       state.visibleSummaryAccounts = (state.visibleSummaryAccounts || []).filter(k => k !== accKey);
       state.visibleAccountKeys = (state.visibleAccountKeys || []).filter(k => k !== accKey);
       Object.values(state.years || {}).forEach(yObj => {
@@ -3230,8 +3268,10 @@
         const localVirgin = Boolean(state._isVirgin) || getTotalTxCount() === 0;
         const remoteTxTotal = getTotalTxCount(remoteNormalized);
         const localTxTotal = getTotalTxCount(state);
+        const remoteTs = getStateTimestampMs(remoteNormalized);
+        const localTs = getStateTimestampMs(state);
 
-        if (forcePull || localVirgin || remoteTxTotal > localTxTotal || getStateTimestampMs(remoteNormalized) >= getStateTimestampMs(state)) {
+        if (forcePull || localVirgin || remoteTs >= localTs || (remoteTs === 0 && remoteTxTotal > localTxTotal)) {
           state = remoteNormalized;
           const cleanCopy = { ...state };
           delete cleanCopy._isVirgin;
@@ -3243,7 +3283,7 @@
           if (hasConfiguredPassword() && !isAppUnlocked) lockAppScreen();
           updateDriveStatus(
             `☁️ Drive: Sincronizado (${remoteTxTotal} mov.)`,
-            `Leído ${file.name}: ${remoteTxTotal} movimientos y ${(state.accountKeys || []).length} cuentas.`
+            `Leído ${file.name}: ${remoteTxTotal} movimientos y ${(state.installments || []).length} pagos a plazos.`
           );
           showToast(`Sincronizados ${remoteTxTotal} movimientos de Drive`);
         } else {
@@ -3439,6 +3479,12 @@
         renderTransactions();
       });
 
+      document.getElementById("btn-toggle-accounts-history").addEventListener("click", () => {
+        panelVis.showAccountsHistory = !panelVis.showAccountsHistory;
+        persistPanelVisPrefs();
+        renderAccountsHistory();
+      });
+
       document.getElementById("global-month-select").addEventListener("change", (e) => {
         selectedMonth = parseInt(e.target.value, 10) || 0;
         persistNavState(true);
@@ -3501,7 +3547,7 @@
           syncInterestFromTransaction(yearStr, monthNum, cat, sub, method, signedAmt, 1);
         }
 
-        saveState();
+        saveState(true, true);
         closeTxModal();
         renderAll();
         showToast("Movimiento guardado");
@@ -3628,7 +3674,7 @@
           });
         }
 
-        saveState();
+        saveState(true, true);
         closeInstallmentModal();
         renderAll();
         showToast("Pago a plazos guardado");
