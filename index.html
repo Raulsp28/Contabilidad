@@ -1171,12 +1171,18 @@
         </div>
         <div id="method-cycle-fields" class="form-row" style="display:none;">
           <div class="form-group">
-            <label>Día Inicio Ciclo</label>
-            <input type="number" id="method-start-day" min="1" max="31" value="1" />
+            <label>Inicio Ciclo (Día y Mes)</label>
+            <div style="display:flex;gap:6px;">
+              <input type="number" id="method-start-day" min="1" max="31" value="26" style="width:68px;" />
+              <select id="method-start-month-rel" style="flex:1;">
+                <option value="1">Mes anterior</option>
+                <option value="2">Mes actual</option>
+              </select>
+            </div>
           </div>
           <div class="form-group">
-            <label>Día Fin Ciclo</label>
-            <input type="number" id="method-end-day" min="1" max="31" value="31" />
+            <label>Fin Ciclo (Día del mes actual)</label>
+            <input type="number" id="method-end-day" min="1" max="31" value="27" />
           </div>
         </div>
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
@@ -1948,6 +1954,66 @@
     }
 
     /* CÁLCULO UNIFICADO: SALDO EN CUENTA (INCLUYENDO MOVIMIENTOS DIRECTOS) + GASTO DE TARJETAS ASOCIADAS = SALDO NETO REAL */
+    function getMethodCycleRange(methodName, year = selectedYear, monthIdx = selectedMonth) {
+      const cycle = (state.cardCycles || {})[methodName];
+      if (!cycle) return null;
+
+      const sDay = Math.min(31, Math.max(1, Number(cycle.startDay) || 1));
+      const eDay = Math.min(31, Math.max(1, Number(cycle.endDay) || 31));
+      const startsPrevMonth = Number(cycle.startMonth) === 1 || (Number(cycle.startMonth) !== 2 && sDay > eDay);
+
+      let startYear = Number(year);
+      let startMonth0 = Number(monthIdx); // 0..11
+      if (startsPrevMonth) {
+        startMonth0 -= 1;
+        if (startMonth0 < 0) {
+          startMonth0 = 11;
+          startYear -= 1;
+        }
+      }
+
+      const maxDaysStart = new Date(startYear, startMonth0 + 1, 0).getDate();
+      const maxDaysEnd = new Date(Number(year), Number(monthIdx) + 1, 0).getDate();
+      const clampedStartDay = Math.min(sDay, maxDaysStart);
+      const clampedEndDay = Math.min(eDay, maxDaysEnd);
+
+      const startDateStr = `${startYear}-${String(startMonth0 + 1).padStart(2, "0")}-${String(clampedStartDay).padStart(2, "0")}`;
+      const endDateStr = `${year}-${String(Number(monthIdx) + 1).padStart(2, "0")}-${String(clampedEndDay).padStart(2, "0")}`;
+
+      return {
+        startDateStr,
+        endDateStr,
+        startsPrevMonth,
+        label: `${String(clampedStartDay).padStart(2, "0")}/${String(startMonth0 + 1).padStart(2, "0")} → ${String(clampedEndDay).padStart(2, "0")}/${String(Number(monthIdx) + 1).padStart(2, "0")}`
+      };
+    }
+
+    function getMethodCycleSpent(methodName, year = selectedYear, monthIdx = selectedMonth) {
+      const range = getMethodCycleRange(methodName, year, monthIdx);
+      if (!range) {
+        return getMonthTxRows(year, monthIdx)
+          .filter(r => r[4] === methodName && !isTransferRow(r) && (Number(r[7]) || 0) < 0)
+          .reduce((sum, r) => sum + Math.abs(Number(r[7]) || 0), 0);
+      }
+
+      const yearsToCheck = new Set([String(year), range.startDateStr.slice(0, 4)]);
+      let total = 0;
+      yearsToCheck.forEach(yk => {
+        const yObj = (state.years || {})[yk];
+        if (!yObj || !Array.isArray(yObj.tx)) return;
+        yObj.tx.forEach(r => {
+          if (r[4] !== methodName || isTransferRow(r)) return;
+          const amt = Number(r[7]) || 0;
+          if (amt >= 0) return;
+          const dStr = normalizeDateStr(r[5]);
+          if (dStr >= range.startDateStr && dStr <= range.endDateStr) {
+            total += Math.abs(amt);
+          }
+        });
+      });
+      return Number(total.toFixed(2));
+    }
+
     function resolveAccountFromMethod(methodName) {
       const mNorm = String(methodName || "").trim().toLowerCase();
       if (!mNorm) return "";
@@ -1988,10 +2054,7 @@
       const bankBalance = Number((baseHistBalance + directMovementsDelta).toFixed(2));
 
       linkedMethods.forEach(methodName => {
-        const spent = monthRows
-          .filter(r => r[4] === methodName && !isTransferRow(r) && (Number(r[7]) || 0) < 0)
-          .reduce((sum, r) => sum + Math.abs(Number(r[7]) || 0), 0);
-        cardsSpent += spent;
+        cardsSpent += getMethodCycleSpent(methodName, year, monthIdx);
       });
 
       const netBalance = Number((bankBalance - cardsSpent).toFixed(2));
@@ -2268,17 +2331,19 @@
       if (visMethods.length > 0) {
         const methodsChipsHtml = visMethods.map(methodName => {
           const linkedAcc = state.methodAccountLinks?.[methodName] || "";
-          const spent = allMonthRows
-            .filter(r => r[4] === methodName && !isTransferRow(r) && (Number(r[7]) || 0) < 0)
-            .reduce((sum, r) => sum + Math.abs(Number(r[7]) || 0), 0);
+          const cycleRange = getMethodCycleRange(methodName, selectedYear, selectedMonth);
+          const spent = getMethodCycleSpent(methodName, selectedYear, selectedMonth);
           const isFiltered = metSel && metSel.value === methodName;
+          const subText = cycleRange
+            ? `Ciclo ${cycleRange.label}${linkedAcc ? " · " + linkedAcc : ""}`
+            : (linkedAcc ? `Cargo en ${linkedAcc}` : "Método de pago");
           return `
             <div class="acc-chip ${isFiltered ? "selected-filter" : ""}" onclick="filterTxByMethod('${escapeAttr(methodName)}')" title="Filtrar movimientos de ${escapeAttr(methodName)}">
               <div class="acc-chip-name">
                 <span>💳 ${escapeHtml(methodName)}</span>
               </div>
               <div class="acc-chip-val ${spent > 0 ? "text-danger" : "text-muted"}">${spent > 0 ? "-" + formatEUR(spent) : formatEUR(0)}</div>
-              <div class="acc-chip-sub">${linkedAcc ? `Cargo en ${escapeHtml(linkedAcc)}` : "Método de pago"}</div>
+              <div class="acc-chip-sub">${escapeHtml(subText)}</div>
             </div>
           `;
         }).join("");
@@ -2583,21 +2648,17 @@
     /* 4. RENDER TARJETAS Y MÉTODOS DE PAGO (CON EDICIÓN COMPLETA) */
     function renderCardsAndMethods() {
       document.getElementById("cards-period-label").textContent = `${MONTHS_ES[selectedMonth]} ${selectedYear}`;
-      const monthRows = getMonthTxRows(selectedYear, selectedMonth);
       const totalsByMethod = {};
-      monthRows.forEach(r => {
-        const m = r[4] || "Otros";
-        const amt = Number(r[7]) || 0;
-        if (!isTransferRow(r) && amt < 0) {
-          totalsByMethod[m] = (totalsByMethod[m] || 0) + Math.abs(amt);
-        }
+      (state.paymentMethods || []).forEach(m => {
+        const spent = getMethodCycleSpent(m, selectedYear, selectedMonth);
+        if (spent > 0) totalsByMethod[m] = spent;
       });
 
       const tbody = document.getElementById("methods-table-body");
       tbody.innerHTML = (state.paymentMethods || []).map(method => {
         const linked = state.methodAccountLinks[method] || "Cargo directo";
-        const cycle = state.cardCycles[method];
-        const cycleStr = cycle ? `Día ${cycle.startDay} → Día ${cycle.endDay}` : "Cargo directo";
+        const cycleRange = getMethodCycleRange(method, selectedYear, selectedMonth);
+        const cycleStr = cycleRange ? `Ciclo ${cycleRange.label}` : "Mes natural";
         const spent = totalsByMethod[method] || 0;
         return `
           <tr>
@@ -2777,8 +2838,10 @@
       const cycleFields = document.getElementById("method-cycle-fields");
       hasCycleChk.checked = Boolean(cycle);
       cycleFields.style.display = cycle ? "grid" : "none";
-      document.getElementById("method-start-day").value = cycle ? cycle.startDay : 1;
-      document.getElementById("method-end-day").value = cycle ? cycle.endDay : 31;
+      document.getElementById("method-start-day").value = cycle ? cycle.startDay : 26;
+      const startsPrev = cycle ? (Number(cycle.startMonth) === 1 || (Number(cycle.startMonth) !== 2 && Number(cycle.startDay) > Number(cycle.endDay))) : true;
+      document.getElementById("method-start-month-rel").value = startsPrev ? "1" : "2";
+      document.getElementById("method-end-day").value = cycle ? cycle.endDay : 27;
 
       document.getElementById("method-modal-backdrop").classList.add("open");
     }
@@ -3662,6 +3725,7 @@
         const linkedAcc = document.getElementById("method-linked-account").value;
         const hasCycle = document.getElementById("method-has-cycle").checked;
         const startDay = parseInt(document.getElementById("method-start-day").value, 10) || 1;
+        const startMonthRel = parseInt(document.getElementById("method-start-month-rel").value, 10) || 1;
         const endDay = parseInt(document.getElementById("method-end-day").value, 10) || 31;
 
         if (!newName) return;
@@ -3694,7 +3758,7 @@
         }
 
         if (hasCycle) {
-          state.cardCycles[newName] = { startDay, startMonth: 1, endDay, endMonth: 2 };
+          state.cardCycles[newName] = { startDay, startMonth: startMonthRel, endDay, endMonth: 2 };
         } else {
           delete state.cardCycles[newName];
         }
