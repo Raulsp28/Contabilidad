@@ -1195,8 +1195,12 @@
         <button type="button" class="btn btn-sm" onclick="closeVisibilityModal()">✕</button>
       </div>
       <div class="form-group">
-        <label>Cuentas visibles en pestaña Movimientos:</label>
+        <label>Cuentas y bloques visibles en pestaña Movimientos:</label>
         <div id="vis-tx-accounts-list" class="check-grid"></div>
+      </div>
+      <div class="form-group" style="margin-top:10px;">
+        <label>Tarjetas y métodos visibles en pestaña Movimientos:</label>
+        <div id="vis-tx-methods-list" class="check-grid"></div>
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
         <button type="button" class="btn btn-primary" onclick="saveVisibilitySettings()">Aplicar y Guardar</button>
@@ -1365,7 +1369,7 @@
         showSharedChipInTx: true,
         showInstallmentsChipInTx: true,
         installments: [],
-        visiblePaymentMethods: ["Efectivo", "Caixabank", "Bbva", "Caixa MyCard", "Tarjeta Bbva", "Tarjeta ECI", "Visa Pass", "Openbank", "Trade Republic"],
+        visiblePaymentMethods: ["Caixa MyCard", "Tarjeta Bbva", "Tarjeta ECI", "Visa Pass"],
         interestColumns: [
           { key: "tr", label: "Trade Republic" },
           { key: "otros", label: "Bankinter" }
@@ -1435,9 +1439,11 @@
           visibleAccountKeys: Array.isArray(raw.visibleAccountKeys) ? raw.visibleAccountKeys : (Array.isArray(raw.accountKeys) ? raw.accountKeys : base.visibleAccountKeys),
           showSharedChipInTx: raw.showSharedChipInTx !== false,
           showInstallmentsChipInTx: raw.showInstallmentsChipInTx !== false,
-          installments: Array.isArray(raw.installments) ? raw.installments : [],
-          visiblePaymentMethods: Array.isArray(raw.visiblePaymentMethods) ? raw.visiblePaymentMethods : (Array.isArray(raw.paymentMethods) ? raw.paymentMethods : base.visiblePaymentMethods),
-          interestColumns: Array.isArray(raw.interestColumns) ? raw.interestColumns : base.interestColumns,
+        installments: Array.isArray(raw.installments) ? raw.installments : [],
+        visiblePaymentMethods: Array.isArray(raw.visiblePaymentMethods)
+          ? raw.visiblePaymentMethods
+          : Object.keys(raw.methodAccountLinks || base.methodAccountLinks),
+        interestColumns: Array.isArray(raw.interestColumns) ? raw.interestColumns : base.interestColumns,
           shareTags: Array.isArray(raw.shareTags) && raw.shareTags.length ? raw.shareTags : base.shareTags,
           years: raw.years,
           _isVirgin: false
@@ -1879,6 +1885,14 @@
       return sub === "traspaso" || sub === "ahorro" || desc.startsWith("traspaso");
     }
 
+    function isAccountDuplicateMethod(methodName) {
+      return Boolean(resolveAccountFromMethod(methodName));
+    }
+
+    function getRealCardMethodsList() {
+      return (state.paymentMethods || []).filter(m => !isAccountDuplicateMethod(m));
+    }
+
     function isSharedRow(row) {
       const tag = String(row[8] ?? "").trim().toUpperCase();
       const customTag = (state.shareTags || []).find(t => String(t.code).trim().toUpperCase() === tag);
@@ -2246,6 +2260,45 @@
 
       document.getElementById("tx-accounts-strip").innerHTML =
         visTxAccs.map(accKey => renderUnifiedAccountChip(accKey, true)).join("") + sharedChipHtml + installmentsChipHtml;
+
+      const realCardMethods = getRealCardMethodsList();
+      const visMethods = (state.visiblePaymentMethods || [])
+        .filter(m => realCardMethods.includes(m));
+      const existingMethodsStrip = document.getElementById("tx-methods-strip");
+      if (visMethods.length > 0) {
+        const methodsChipsHtml = visMethods.map(methodName => {
+          const linkedAcc = state.methodAccountLinks?.[methodName] || "";
+          const spent = allMonthRows
+            .filter(r => r[4] === methodName && !isTransferRow(r) && (Number(r[7]) || 0) < 0)
+            .reduce((sum, r) => sum + Math.abs(Number(r[7]) || 0), 0);
+          const isFiltered = metSel && metSel.value === methodName;
+          return `
+            <div class="acc-chip ${isFiltered ? "selected-filter" : ""}" onclick="filterTxByMethod('${escapeAttr(methodName)}')" title="Filtrar movimientos de ${escapeAttr(methodName)}">
+              <div class="acc-chip-name">
+                <span>💳 ${escapeHtml(methodName)}</span>
+              </div>
+              <div class="acc-chip-val ${spent > 0 ? "text-danger" : "text-muted"}">${spent > 0 ? "-" + formatEUR(spent) : formatEUR(0)}</div>
+              <div class="acc-chip-sub">${linkedAcc ? `Cargo en ${escapeHtml(linkedAcc)}` : "Método de pago"}</div>
+            </div>
+          `;
+        }).join("");
+
+        if (existingMethodsStrip) {
+          existingMethodsStrip.innerHTML = methodsChipsHtml;
+          existingMethodsStrip.style.display = "grid";
+        } else {
+          const stripEl = document.createElement("div");
+          stripEl.id = "tx-methods-strip";
+          stripEl.className = "accounts-strip";
+          stripEl.style.marginTop = "9px";
+          stripEl.style.paddingTop = "9px";
+          stripEl.style.borderTop = "1px dashed var(--border)";
+          stripEl.innerHTML = methodsChipsHtml;
+          document.getElementById("tx-accounts-cards-body").appendChild(stripEl);
+        }
+      } else if (existingMethodsStrip) {
+        existingMethodsStrip.style.display = "none";
+      }
 
       const tagSel = document.getElementById("tx-filter-tag");
       const prevTag = tagSel.value || "all";
@@ -2751,6 +2804,8 @@
       const txAccs = state.visibleAccountKeys || allAccs;
       const showShared = state.showSharedChipInTx !== false;
       const showInst = state.showInstallmentsChipInTx !== false;
+      const allMethods = getRealCardMethodsList();
+      const visMethods = (state.visiblePaymentMethods || []).filter(m => allMethods.includes(m));
 
       document.getElementById("vis-tx-accounts-list").innerHTML = allAccs.map(k => `
         <label class="check-item">
@@ -2768,6 +2823,13 @@
         </label>
       `;
 
+      document.getElementById("vis-tx-methods-list").innerHTML = allMethods.map(m => `
+        <label class="check-item">
+          <input type="checkbox" class="chk-vis-tx-method" value="${escapeAttr(m)}" ${visMethods.includes(m) ? "checked" : ""} />
+          <span>💳 ${escapeHtml(m)}</span>
+        </label>
+      `).join("");
+
       document.getElementById("visibility-modal-backdrop").classList.add("open");
     }
 
@@ -2777,6 +2839,7 @@
 
     function saveVisibilitySettings() {
       state.visibleAccountKeys = Array.from(document.querySelectorAll(".chk-vis-tx-acc:checked")).map(el => el.value);
+      state.visiblePaymentMethods = Array.from(document.querySelectorAll(".chk-vis-tx-method:checked")).map(el => el.value);
       const sharedChk = document.getElementById("chk-vis-tx-shared");
       state.showSharedChipInTx = sharedChk ? sharedChk.checked : true;
       const instChk = document.getElementById("chk-vis-tx-installments");
