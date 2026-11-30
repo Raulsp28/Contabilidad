@@ -884,6 +884,32 @@
           <div id="methods-breakdown-list"></div>
         </div>
       </div>
+
+      <div class="card" style="margin-top:14px;">
+        <div class="card-header">
+          <span class="card-title">📆 Configuración de Pagos a Plazos</span>
+          <button type="button" class="btn btn-primary btn-sm" onclick="openInstallmentModal()">+ Nuevo Pago a Plazos</button>
+        </div>
+        <p class="text-muted" style="font-size:0.8rem;margin-bottom:10px;">
+          Configura compras fraccionadas (Oney, PayPal x3, etc.) para controlar cuotas pagadas, pendientes e importe mensual en Movimientos.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Concepto</th>
+                <th>Tarjeta / Método</th>
+                <th>Inicio</th>
+                <th class="num">Cuota</th>
+                <th class="num">Progreso</th>
+                <th class="num">Pendiente</th>
+                <th class="num">Acciones</th>
+              </tr>
+            </thead>
+            <tbody id="installments-table-body"></tbody>
+          </table>
+        </div>
+      </div>
     </section>
 
     <!-- 5. CATEGORÍAS Y ANUAL -->
@@ -1174,6 +1200,56 @@
     </div>
   </div>
 
+  <!-- MODAL CREAR / EDITAR PAGO A PLAZOS -->
+  <div class="modal-backdrop" id="installment-modal-backdrop">
+    <div class="modal">
+      <div class="modal-header">
+        <strong id="installment-modal-title">Nuevo Pago a Plazos</strong>
+        <button type="button" class="btn btn-sm" onclick="closeInstallmentModal()">✕</button>
+      </div>
+      <form id="installment-form">
+        <input type="hidden" id="inst-id" />
+        <div class="form-group">
+          <label>Concepto de la compra a plazos</label>
+          <input type="text" id="inst-name" placeholder="Ej. Oneyx6, PayPal Garmin, Kobo..." required />
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>Tarjeta / Método de pago</label>
+            <select id="inst-method" required></select>
+          </div>
+          <div class="form-group">
+            <label>Importe por cuota (€)</label>
+            <input type="number" id="inst-quota" step="0.01" min="0.01" placeholder="0.00" required />
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>Total de cuotas (meses)</label>
+            <input type="number" id="inst-total-months" min="1" max="120" value="3" required />
+          </div>
+          <div class="form-group">
+            <label>Mes y Año de 1ª cuota</label>
+            <div style="display:flex;gap:6px;">
+              <select id="inst-start-month" style="flex:1;"></select>
+              <input type="number" id="inst-start-year" min="2020" max="2040" style="width:84px;" required />
+            </div>
+          </div>
+        </div>
+        <div class="form-group">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" id="inst-active" checked />
+            Activo (mostrar en el cálculo de Movimientos)
+          </label>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
+          <button type="button" class="btn" onclick="closeInstallmentModal()">Cancelar</button>
+          <button type="submit" class="btn btn-primary">Guardar Plazo</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <div id="toast" class="toast"></div>
 
   <script>
@@ -1282,6 +1358,8 @@
         visibleSummaryAccounts: ["Caixabank", "Trade Rep", "Bbva", "Efectivo"],
         visibleAccountKeys: ["Caixabank", "Trade Rep", "Bankinter", "Bbva", "Openbank", "Revolut", "Efectivo"],
         showSharedChipInTx: true,
+        showInstallmentsChipInTx: true,
+        installments: [],
         visiblePaymentMethods: ["Efectivo", "Caixabank", "Bbva", "Caixa MyCard", "Tarjeta Bbva", "Tarjeta ECI", "Visa Pass", "Openbank", "Trade Republic"],
         interestColumns: [
           { key: "tr", label: "Trade Republic" },
@@ -1350,6 +1428,8 @@
           visibleSummaryAccounts: Array.isArray(raw.visibleSummaryAccounts) ? raw.visibleSummaryAccounts : (Array.isArray(raw.accountKeys) ? raw.accountKeys : base.visibleSummaryAccounts),
           visibleAccountKeys: Array.isArray(raw.visibleAccountKeys) ? raw.visibleAccountKeys : (Array.isArray(raw.accountKeys) ? raw.accountKeys : base.visibleAccountKeys),
           showSharedChipInTx: raw.showSharedChipInTx !== false,
+          showInstallmentsChipInTx: raw.showInstallmentsChipInTx !== false,
+          installments: Array.isArray(raw.installments) ? raw.installments : [],
           visiblePaymentMethods: Array.isArray(raw.visiblePaymentMethods) ? raw.visiblePaymentMethods : (Array.isArray(raw.paymentMethods) ? raw.paymentMethods : base.visiblePaymentMethods),
           interestColumns: Array.isArray(raw.interestColumns) ? raw.interestColumns : base.interestColumns,
           shareTags: Array.isArray(raw.shareTags) && raw.shareTags.length ? raw.shareTags : base.shareTags,
@@ -1822,42 +1902,65 @@
 
       let col = state.interestColumns.find(c => {
         const lbl = String(c.label || "").toLowerCase();
-        const k = String(c.key || "").toLowerCase();
         return lbl === targetNorm || lbl === methodNorm.toLowerCase() ||
-               (targetNorm.includes("trade") && (k === "tr" || lbl.includes("trade"))) ||
-               (targetNorm.includes("bankinter") && (k === "otros" || lbl.includes("bankinter")));
+               (targetNorm.includes("trade") && lbl.includes("trade")) ||
+               (lbl.includes("trade") && targetNorm.includes("trade"));
       });
 
       if (!col) {
-        const newKey = "int_" + Date.now().toString(36);
-        col = { key: newKey, label: linkedAcc || "Otros" };
+        const newKey = "int_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+        col = { key: newKey, label: linkedAcc || methodNorm || "Otros" };
         state.interestColumns.push(col);
       }
 
       let rowObj = yData.intereses.find(r => Number(r.month) === Number(monthNum));
       if (!rowObj) {
-        rowObj = { month: Number(monthNum), monthName: MONTHS_ES[(Number(monthNum) || 1) - 1] || "Enero" };
+        rowObj = { month: Number(monthNum), monthName: MONTHS_ES[Number(monthNum) - 1] || "" };
         yData.intereses.push(rowObj);
       }
 
       const prevVal = Number(rowObj[col.key]) || 0;
-      const nextVal = Math.max(0, Number((prevVal + (Math.abs(Number(signedAmt) || 0) * deltaMultiplier)).toFixed(2)));
-      rowObj[col.key] = nextVal;
+      const delta = (Number(signedAmt) || 0) * deltaMultiplier;
+      rowObj[col.key] = Math.max(0, Number((prevVal + delta).toFixed(2)));
     }
 
-    /* CÁLCULO UNIFICADO: SALDO EN CUENTA + GASTO DE TARJETAS ASOCIADAS = SALDO NETO REAL */
+    /* CÁLCULO UNIFICADO: SALDO EN CUENTA (INCLUYENDO MOVIMIENTOS DIRECTOS) + GASTO DE TARJETAS ASOCIADAS = SALDO NETO REAL */
+    function resolveAccountFromMethod(methodName) {
+      const mNorm = String(methodName || "").trim().toLowerCase();
+      if (!mNorm) return "";
+      const directAcc = (state.accountKeys || []).find(a => a.toLowerCase() === mNorm);
+      if (directAcc) return directAcc;
+      if (mNorm.includes("trade")) {
+        const trAcc = (state.accountKeys || []).find(a => a.toLowerCase().includes("trade"));
+        if (trAcc) return trAcc;
+      }
+      return "";
+    }
+
     function getUnifiedAccountSummary(accKey, year = selectedYear, monthIdx = selectedMonth) {
       const yData = getYearData(year);
       const mNum = monthIdx + 1;
       const monthHist = yData.accountsHistory.find(r => Number(r.month) === mNum) || {};
-      const bankBalance = Number(monthHist[accKey]) || 0;
+      const baseHistBalance = Number(monthHist[accKey]) || 0;
 
       const linkedMethods = Object.entries(state.methodAccountLinks || {})
         .filter(([, targetAcc]) => String(targetAcc).toLowerCase() === String(accKey).toLowerCase())
         .map(([methodName]) => methodName);
 
       const monthRows = getMonthTxRows(year, monthIdx);
+      let directMovementsDelta = 0;
       let cardsSpent = 0;
+
+      monthRows.forEach(r => {
+        const methodName = String(r[4] || "");
+        const amt = Number(r[7]) || 0;
+        const resolvedAcc = resolveAccountFromMethod(methodName);
+        if (resolvedAcc && resolvedAcc.toLowerCase() === String(accKey).toLowerCase()) {
+          directMovementsDelta += amt;
+        }
+      });
+
+      const bankBalance = baseHistBalance + directMovementsDelta;
 
       linkedMethods.forEach(methodName => {
         const spent = monthRows
@@ -2108,8 +2211,29 @@
         `;
       }
 
+      let installmentsChipHtml = "";
+      if (state.showInstallmentsChipInTx !== false) {
+        const instSummary = getInstallmentsMonthSummary(selectedYear, selectedMonth);
+        installmentsChipHtml = `
+          <div class="acc-chip" onclick="switchTab('cards')" title="Configurar pagos a plazos en Tarjetas y Métodos">
+            <div class="acc-chip-name">
+              <span>📆 Pagos a Plazos</span>
+            </div>
+            <div class="acc-chip-val text-warning">${formatEUR(instSummary.monthQuotaTotal)}</div>
+            <div class="acc-chip-line">
+              <span class="text-muted">Activos este mes (${instSummary.activeCount}):</span>
+              <span style="font-weight:700;">Cuotas</span>
+            </div>
+            <div class="acc-chip-line">
+              <span style="font-weight:700;">Pendiente total:</span>
+              <span class="text-danger" style="font-weight:800;">${formatEUR(instSummary.remainingTotal)}</span>
+            </div>
+          </div>
+        `;
+      }
+
       document.getElementById("tx-accounts-strip").innerHTML =
-        visTxAccs.map(accKey => renderUnifiedAccountChip(accKey, true)).join("") + sharedChipHtml;
+        visTxAccs.map(accKey => renderUnifiedAccountChip(accKey, true)).join("") + sharedChipHtml + installmentsChipHtml;
 
       const tagSel = document.getElementById("tx-filter-tag");
       const prevTag = tagSel.value || "all";
@@ -2419,6 +2543,132 @@
           `;
         }).join("");
       }
+
+      renderInstallmentsTable();
+    }
+
+    function getInstallmentProgress(item, year = selectedYear, monthIdx = selectedMonth) {
+      const startY = Number(item.startYear) || selectedYear;
+      const startM = Number(item.startMonth) || 1; // 1..12
+      const totalMonths = Math.max(1, Number(item.totalMonths) || 1);
+      const quota = Math.max(0, Number(item.quota) || 0);
+
+      const curTotalIdx = Number(year) * 12 + Number(monthIdx);
+      const startTotalIdx = startY * 12 + (startM - 1);
+      const diff = curTotalIdx - startTotalIdx; // 0 = 1ª cuota
+
+      let paidCount = 0;
+      let isActiveThisMonth = false;
+      if (diff >= 0 && diff < totalMonths) {
+        paidCount = diff + 1;
+        isActiveThisMonth = item.active !== false;
+      } else if (diff >= totalMonths) {
+        paidCount = totalMonths;
+      }
+
+      const remainingCount = Math.max(0, totalMonths - paidCount);
+      const remainingAmount = Number((remainingCount * quota).toFixed(2));
+      return {
+        paidCount,
+        totalMonths,
+        remainingCount,
+        remainingAmount,
+        isActiveThisMonth,
+        quota
+      };
+    }
+
+    function getInstallmentsMonthSummary(year = selectedYear, monthIdx = selectedMonth) {
+      const list = Array.isArray(state.installments) ? state.installments : [];
+      let monthQuotaTotal = 0;
+      let remainingTotal = 0;
+      let activeCount = 0;
+
+      list.forEach(item => {
+        if (item.active === false) return;
+        const prog = getInstallmentProgress(item, year, monthIdx);
+        if (prog.isActiveThisMonth) {
+          monthQuotaTotal += prog.quota;
+          activeCount += 1;
+        }
+        remainingTotal += prog.remainingAmount;
+      });
+
+      return {
+        monthQuotaTotal: Number(monthQuotaTotal.toFixed(2)),
+        remainingTotal: Number(remainingTotal.toFixed(2)),
+        activeCount
+      };
+    }
+
+    function renderInstallmentsTable() {
+      const tbody = document.getElementById("installments-table-body");
+      if (!tbody) return;
+      const list = Array.isArray(state.installments) ? state.installments : [];
+      if (!list.length) {
+        tbody.innerHTML = `<tr><td colspan="7" class="text-muted" style="text-align:center;padding:16px;">No hay pagos a plazos configurados. Pulsa "+ Nuevo Pago a Plazos" para añadir uno.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = list.map(item => {
+        const prog = getInstallmentProgress(item, selectedYear, selectedMonth);
+        const startLabel = `${MONTHS_ES[(Number(item.startMonth) || 1) - 1]?.slice(0, 3) || ""} ${item.startYear}`;
+        const statusBadge = prog.remainingCount === 0
+          ? `<span class="badge badge-tag text-success">Finalizado (${prog.totalMonths}/${prog.totalMonths})</span>`
+          : `<span class="badge badge-method">Cuota ${prog.paidCount}/${prog.totalMonths}</span>`;
+
+        return `
+          <tr style="${item.active === false ? "opacity:0.55;" : ""}">
+            <td><strong>${escapeHtml(item.name)}</strong></td>
+            <td>${escapeHtml(item.method || "-")}</td>
+            <td class="text-muted">${startLabel}</td>
+            <td class="num" style="font-weight:700;">${formatEUR(prog.quota)}</td>
+            <td class="num">${statusBadge}</td>
+            <td class="num text-danger" style="font-weight:700;">${formatEUR(prog.remainingAmount)}</td>
+            <td class="num">
+              <button type="button" class="btn btn-sm" onclick="openInstallmentModal('${escapeAttr(item.id)}')" title="Editar">✎</button>
+              <button type="button" class="btn btn-sm btn-danger" onclick="deleteInstallment('${escapeAttr(item.id)}')" title="Eliminar">🗑</button>
+            </td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    function openInstallmentModal(instId = null) {
+      const list = Array.isArray(state.installments) ? state.installments : [];
+      const item = instId ? list.find(x => String(x.id) === String(instId)) : null;
+
+      document.getElementById("inst-id").value = item ? item.id : "";
+      document.getElementById("installment-modal-title").textContent = item ? `Editar "${item.name}"` : "Nuevo Pago a Plazos";
+      document.getElementById("inst-name").value = item ? item.name : "";
+
+      const metSel = document.getElementById("inst-method");
+      metSel.innerHTML = (state.paymentMethods || []).map(m => `<option value="${escapeAttr(m)}">${escapeHtml(m)}</option>`).join("");
+      if (item && item.method) metSel.value = item.method;
+
+      document.getElementById("inst-quota").value = item ? item.quota : "";
+      document.getElementById("inst-total-months").value = item ? item.totalMonths : 3;
+
+      const mSel = document.getElementById("inst-start-month");
+      mSel.innerHTML = MONTHS_ES.map((m, idx) => `<option value="${idx + 1}">${m}</option>`).join("");
+      mSel.value = item ? String(item.startMonth) : String(selectedMonth + 1);
+
+      document.getElementById("inst-start-year").value = item ? item.startYear : selectedYear;
+      document.getElementById("inst-active").checked = item ? item.active !== false : true;
+
+      document.getElementById("installment-modal-backdrop").classList.add("open");
+    }
+
+    function closeInstallmentModal() {
+      document.getElementById("installment-modal-backdrop").classList.remove("open");
+    }
+
+    function deleteInstallment(instId) {
+      if (!confirm("¿Eliminar este pago a plazos?")) return;
+      state.installments = (state.installments || []).filter(x => String(x.id) !== String(instId));
+      saveState();
+      renderAll();
+      showToast("Pago a plazos eliminado");
     }
 
     function openMethodModal(methodName = null) {
@@ -2462,6 +2712,7 @@
       const allAccs = state.accountKeys || [];
       const txAccs = state.visibleAccountKeys || allAccs;
       const showShared = state.showSharedChipInTx !== false;
+      const showInst = state.showInstallmentsChipInTx !== false;
 
       document.getElementById("vis-tx-accounts-list").innerHTML = allAccs.map(k => `
         <label class="check-item">
@@ -2472,6 +2723,10 @@
         <label class="check-item">
           <input type="checkbox" id="chk-vis-tx-shared" ${showShared ? "checked" : ""} />
           <span>🤝 Gastos Comunes</span>
+        </label>
+        <label class="check-item">
+          <input type="checkbox" id="chk-vis-tx-installments" ${showInst ? "checked" : ""} />
+          <span>📆 Pagos a Plazos</span>
         </label>
       `;
 
@@ -2486,6 +2741,8 @@
       state.visibleAccountKeys = Array.from(document.querySelectorAll(".chk-vis-tx-acc:checked")).map(el => el.value);
       const sharedChk = document.getElementById("chk-vis-tx-shared");
       state.showSharedChipInTx = sharedChk ? sharedChk.checked : true;
+      const instChk = document.getElementById("chk-vis-tx-installments");
+      state.showInstallmentsChipInTx = instChk ? instChk.checked : true;
       saveState();
       closeVisibilityModal();
       renderAll();
@@ -3337,6 +3594,44 @@
         closeMethodModal();
         renderAll();
         showToast("Método de pago guardado");
+      });
+
+      document.getElementById("installment-form").addEventListener("submit", (e) => {
+        e.preventDefault();
+        const id = document.getElementById("inst-id").value;
+        const name = document.getElementById("inst-name").value.trim();
+        const method = document.getElementById("inst-method").value;
+        const quota = Math.abs(parseFloat(document.getElementById("inst-quota").value) || 0);
+        const totalMonths = Math.max(1, parseInt(document.getElementById("inst-total-months").value, 10) || 1);
+        const startMonth = Math.min(12, Math.max(1, parseInt(document.getElementById("inst-start-month").value, 10) || 1));
+        const startYear = parseInt(document.getElementById("inst-start-year").value, 10) || selectedYear;
+        const active = document.getElementById("inst-active").checked;
+
+        if (!name || quota <= 0) return;
+        if (!Array.isArray(state.installments)) state.installments = [];
+
+        if (id) {
+          const idx = state.installments.findIndex(x => String(x.id) === String(id));
+          if (idx !== -1) {
+            state.installments[idx] = { ...state.installments[idx], name, method, quota, totalMonths, startMonth, startYear, active };
+          }
+        } else {
+          state.installments.push({
+            id: "inst_" + Date.now().toString(36),
+            name,
+            method,
+            quota,
+            totalMonths,
+            startMonth,
+            startYear,
+            active
+          });
+        }
+
+        saveState();
+        closeInstallmentModal();
+        renderAll();
+        showToast("Pago a plazos guardado");
       });
 
       document.getElementById("btn-add-category").addEventListener("click", () => {
