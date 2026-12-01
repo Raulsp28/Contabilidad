@@ -1991,9 +1991,10 @@
     function getMethodCycleSpent(methodName, year = selectedYear, monthIdx = selectedMonth) {
       const range = getMethodCycleRange(methodName, year, monthIdx);
       if (!range) {
-        return getMonthTxRows(year, monthIdx)
-          .filter(r => r[4] === methodName && !isTransferRow(r) && (Number(r[7]) || 0) < 0)
-          .reduce((sum, r) => sum + Math.abs(Number(r[7]) || 0), 0);
+        const net = getMonthTxRows(year, monthIdx)
+          .filter(r => r[4] === methodName && !isTransferRow(r))
+          .reduce((sum, r) => sum - (Number(r[7]) || 0), 0);
+        return Number(Math.max(0, net).toFixed(2));
       }
 
       const yearsToCheck = new Set([String(year), range.startDateStr.slice(0, 4)]);
@@ -2004,14 +2005,34 @@
         yObj.tx.forEach(r => {
           if (r[4] !== methodName || isTransferRow(r)) return;
           const amt = Number(r[7]) || 0;
-          if (amt >= 0) return;
           const dStr = normalizeDateStr(r[5]);
           if (dStr >= range.startDateStr && dStr <= range.endDateStr) {
-            total += Math.abs(amt);
+            total -= amt;
           }
         });
       });
-      return Number(total.toFixed(2));
+      return Number(Math.max(0, total).toFixed(2));
+    }
+
+    function getTxRowsForMethodCycle(methodName, year = selectedYear, monthIdx = selectedMonth) {
+      const range = getMethodCycleRange(methodName, year, monthIdx);
+      if (!range) {
+        return getMonthTxRows(year, monthIdx).filter(r => r[4] === methodName);
+      }
+      const yearsToCheck = new Set([String(year), range.startDateStr.slice(0, 4)]);
+      const rows = [];
+      yearsToCheck.forEach(yk => {
+        const yObj = (state.years || {})[yk];
+        if (!yObj || !Array.isArray(yObj.tx)) return;
+        yObj.tx.forEach(r => {
+          if (r[4] !== methodName) return;
+          const dStr = normalizeDateStr(r[5]);
+          if (dStr >= range.startDateStr && dStr <= range.endDateStr) {
+            rows.push(r);
+          }
+        });
+      });
+      return rows.sort((a, b) => normalizeDateStr(b[5]).localeCompare(normalizeDateStr(a[5])) || (Number(b[0]) - Number(a[0])));
     }
 
     function resolveAccountFromMethod(methodName) {
@@ -2376,7 +2397,11 @@
       const metF = metSel.value;
       const tagF = tagSel.value;
 
-      const list = allMonthRows.filter(row => {
+      const baseRows = (metF !== "all" && getMethodCycleRange(metF, selectedYear, selectedMonth))
+        ? getTxRowsForMethodCycle(metF, selectedYear, selectedMonth)
+        : allMonthRows;
+
+      const list = baseRows.filter(row => {
         if (catF !== "all" && row[2] !== catF) return false;
         if (metF !== "all" && row[4] !== metF) return false;
         if (tagF !== "all" && String(row[8] ?? "") !== tagF) return false;
