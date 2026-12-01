@@ -1100,10 +1100,11 @@
             <select id="tx-sign">
               <option value="-1">Gasto (-)</option>
               <option value="1">Ingreso (+)</option>
+              <option value="transfer">Transferencia (⇄)</option>
             </select>
           </div>
         </div>
-        <div class="form-row">
+        <div class="form-row" id="tx-cat-subcat-row">
           <div class="form-group">
             <label>Categoría</label>
             <select id="tx-category" required></select>
@@ -1115,19 +1116,23 @@
         </div>
         <div class="form-group">
           <label>Concepto</label>
-          <input type="text" id="tx-desc" placeholder="Ej. Carrefour, Nómina, Moreno..." required />
+          <input type="text" id="tx-desc" placeholder="Ej. Carrefour, Nómina, Traspaso..." required />
         </div>
         <div class="form-row">
           <div class="form-group">
-            <label>Cuenta o Tarjeta</label>
+            <label id="tx-method-label">Cuenta o Tarjeta</label>
             <select id="tx-method" required></select>
           </div>
-          <div class="form-group">
+          <div class="form-group" id="tx-target-method-group" style="display:none;">
+            <label>Cuenta de destino</label>
+            <select id="tx-target-method"></select>
+          </div>
+          <div class="form-group" id="tx-amount-group">
             <label>Importe (€)</label>
             <input type="number" id="tx-amount" step="0.01" min="0" placeholder="0.00" required />
           </div>
         </div>
-        <div class="form-group">
+        <div class="form-group" id="tx-tag-group">
           <label>Etiqueta / Compartido</label>
           <select id="tx-tag">
             <option value="0">Normal (0)</option>
@@ -1888,7 +1893,7 @@
     function isTransferRow(row) {
       const sub = String(row[3] || "").toLowerCase();
       const desc = String(row[6] || "").toLowerCase();
-      return sub === "traspaso" || sub === "ahorro" || desc.startsWith("traspaso");
+      return sub === "traspaso" || sub === "ahorro" || desc.startsWith("traspaso") || desc.startsWith("transferencia");
     }
 
     function isAccountDuplicateMethod(methodName) {
@@ -3249,7 +3254,21 @@
       showToast("Columna eliminada");
     }
 
-    /* MODAL MOVIMIENTOS */
+    /* MODAL MOVIMIENTOS (GASTO, INGRESO Y TRANSFERENCIA) */
+    function updateTxModalModeUI() {
+      const signVal = document.getElementById("tx-sign").value;
+      const isTransfer = signVal === "transfer";
+      const catRow = document.getElementById("tx-cat-subcat-row");
+      const methodLabel = document.getElementById("tx-method-label");
+      const targetGroup = document.getElementById("tx-target-method-group");
+      const tagGroup = document.getElementById("tx-tag-group");
+
+      if (catRow) catRow.style.display = isTransfer ? "none" : "grid";
+      if (methodLabel) methodLabel.textContent = isTransfer ? "Cuenta de origen" : "Cuenta o Tarjeta";
+      if (targetGroup) targetGroup.style.display = isTransfer ? "flex" : "none";
+      if (tagGroup) tagGroup.style.display = isTransfer ? "none" : "flex";
+    }
+
     function populateTxSubcategories(catKey, selectedSub = null) {
       const subSel = document.getElementById("tx-subcategory");
       const subs = (state.categories && state.categories[catKey]) ? state.categories[catKey] : ["Otros"];
@@ -3266,6 +3285,13 @@
 
       const metSel = document.getElementById("tx-method");
       metSel.innerHTML = (state.paymentMethods || []).map(m => `<option value="${escapeAttr(m)}">${escapeHtml(m)}</option>`).join("");
+
+      const targetMetSel = document.getElementById("tx-target-method");
+      const targetCandidates = Array.from(new Set([...(state.accountKeys || []), ...(state.paymentMethods || [])]));
+      targetMetSel.innerHTML = targetCandidates.map(m => `<option value="${escapeAttr(m)}">${escapeHtml(m)}</option>`).join("");
+      if (targetCandidates.length > 1) {
+        targetMetSel.value = targetCandidates[1];
+      }
 
       document.getElementById("tx-id").value = row ? row[0] : "";
       document.getElementById("tx-modal-title").textContent = row ? `Editar Movimiento #${row[0]}` : "Nuevo Movimiento";
@@ -3295,6 +3321,7 @@
       }
       txTagSel.value = curTag;
 
+      updateTxModalModeUI();
       document.getElementById("tx-modal-backdrop").classList.add("open");
     }
 
@@ -3662,6 +3689,7 @@
       document.getElementById("rule602020-base-mode").addEventListener("change", renderGoalsAndInterests);
 
       document.getElementById("btn-open-new-tx").addEventListener("click", () => openTxModal());
+      document.getElementById("tx-sign").addEventListener("change", updateTxModalModeUI);
       document.getElementById("tx-category").addEventListener("change", (e) => {
         populateTxSubcategories(e.target.value);
       });
@@ -3672,17 +3700,62 @@
         const dateStr = normalizeDateStr(document.getElementById("tx-date").value);
         const yearStr = dateStr.slice(0, 4) || String(selectedYear);
         const monthNum = parseInt(dateStr.slice(5, 7), 10) || (selectedMonth + 1);
-        const cat = document.getElementById("tx-category").value;
-        const sub = document.getElementById("tx-subcategory").value;
+        const signRaw = document.getElementById("tx-sign").value;
         const method = document.getElementById("tx-method").value;
         const desc = document.getElementById("tx-desc").value.trim();
-        const sign = Number(document.getElementById("tx-sign").value) || -1;
         const absAmt = Math.abs(parseFloat(document.getElementById("tx-amount").value) || 0);
+
+        const yData = ensureYearStructure(state, yearStr);
+
+        if (signRaw === "transfer") {
+          const targetMethod = document.getElementById("tx-target-method").value;
+          if (!targetMethod || targetMethod === method) {
+            showToast("Elige una cuenta de destino diferente a la de origen");
+            return;
+          }
+          if (absAmt <= 0) {
+            showToast("Introduce un importe válido mayor que 0");
+            return;
+          }
+          const baseConcept = desc || `Traspaso ${method} → ${targetMethod}`;
+          const maxId = yData.tx.reduce((m, r) => Math.max(m, Number(r[0]) || 0), 0);
+          yData.tx.push([
+            maxId + 1,
+            monthNum,
+            "Gastos_Fijos",
+            "Traspaso",
+            method,
+            dateStr,
+            `${baseConcept} (→ ${targetMethod})`,
+            Number((-absAmt).toFixed(2)),
+            0
+          ]);
+          yData.tx.push([
+            maxId + 2,
+            monthNum,
+            "Gastos_Fijos",
+            "Traspaso",
+            targetMethod,
+            dateStr,
+            `${baseConcept} (← ${method})`,
+            Number(absAmt.toFixed(2)),
+            0
+          ]);
+
+          saveState(true, true);
+          closeTxModal();
+          renderAll();
+          showToast(`Transferencia de ${absAmt.toFixed(2)} € registrada (${method} → ${targetMethod})`);
+          return;
+        }
+
+        const cat = document.getElementById("tx-category").value;
+        const sub = document.getElementById("tx-subcategory").value;
+        const sign = Number(signRaw) || -1;
         const signedAmt = Number((sign * absAmt).toFixed(2));
         const tagRaw = document.getElementById("tx-tag").value;
         const tagVal = (tagRaw === "0" || tagRaw === "1") ? Number(tagRaw) : tagRaw;
 
-        const yData = ensureYearStructure(state, yearStr);
         if (rawId) {
           const idNum = Number(rawId);
           const idx = yData.tx.findIndex(r => Number(r[0]) === idNum);
