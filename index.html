@@ -972,13 +972,16 @@
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <span class="text-muted" style="font-size:0.8rem;">Base cálculo:</span>
             <select id="rule602020-base-mode">
+              <option value="prev_month_nomina">Nómina del mes anterior</option>
               <option value="month_income">Ingresos del mes activo</option>
               <option value="prev_dec_nomina">Nómina base referencia</option>
             </select>
             <button type="button" class="btn btn-xs" id="btn-edit-base-nomina">✎ Nómina Base</button>
+            <button type="button" class="btn btn-xs btn-primary" id="btn-toggle-rule602020-config">⚙️ Categorías</button>
           </div>
         </div>
         <p class="text-muted" style="font-size:0.8rem;margin-bottom:10px;" id="rule602020-summary-line"></p>
+        <div id="rule602020-config-panel" style="display:none;margin-bottom:12px;padding:12px;border-radius:10px;background:var(--surface-alt);border:1px solid var(--border);"></div>
         <div class="grid-3" id="rule602020-grid" style="margin-bottom:0;"></div>
       </div>
 
@@ -1391,6 +1394,10 @@
           { code: "GC", label: "Gasto Común (GC)", isShared: true },
           { code: "IND", label: "Individual (IND)", isShared: false }
         ],
+        rule602020Config: {
+          needsCategories: ["Gastos_Fijos", "Supermercado", "Coche", "Salud", "Seguros"],
+          wantsCategories: ["Ocio", "Compras"]
+        },
         years: {
           [y]: {
             savingsGoal: 7200,
@@ -1456,6 +1463,12 @@
           : Object.keys(raw.methodAccountLinks || base.methodAccountLinks),
         interestColumns: Array.isArray(raw.interestColumns) ? raw.interestColumns : base.interestColumns,
           shareTags: Array.isArray(raw.shareTags) && raw.shareTags.length ? raw.shareTags : base.shareTags,
+          rule602020Config: (raw.rule602020Config && typeof raw.rule602020Config === "object")
+            ? {
+                needsCategories: Array.isArray(raw.rule602020Config.needsCategories) ? raw.rule602020Config.needsCategories : base.rule602020Config.needsCategories,
+                wantsCategories: Array.isArray(raw.rule602020Config.wantsCategories) ? raw.rule602020Config.wantsCategories : base.rule602020Config.wantsCategories
+              }
+            : base.rule602020Config,
           years: raw.years,
           _isVirgin: false
         };
@@ -3056,6 +3069,62 @@
     }
 
     /* 6. RENDER AHORRO (60/20/20 + META ANUAL) E INTERESES */
+    function getRule602020Config() {
+      const allCats = Object.keys(state.categories || {});
+      if (!state.rule602020Config || typeof state.rule602020Config !== "object") {
+        state.rule602020Config = {
+          needsCategories: allCats.filter(c => c !== "Ocio" && c !== "Compras"),
+          wantsCategories: allCats.filter(c => c === "Ocio" || c === "Compras")
+        };
+      }
+      if (!Array.isArray(state.rule602020Config.needsCategories)) state.rule602020Config.needsCategories = [];
+      if (!Array.isArray(state.rule602020Config.wantsCategories)) state.rule602020Config.wantsCategories = [];
+      return state.rule602020Config;
+    }
+
+    function getPreviousMonthNomina(year = selectedYear, monthIdx = selectedMonth) {
+      let prevYear = Number(year);
+      let prevMonth0 = Number(monthIdx) - 1;
+      if (prevMonth0 < 0) {
+        prevMonth0 = 11;
+        prevYear -= 1;
+      }
+      const prevYearObj = (state.years || {})[String(prevYear)];
+      const prevMonthLabel = `${MONTHS_ES[prevMonth0]} ${prevYear}`;
+      if (!prevYearObj || !Array.isArray(prevYearObj.tx)) {
+        return { amount: 0, label: prevMonthLabel };
+      }
+
+      const prevRows = prevYearObj.tx.filter(r => Array.isArray(r) && Number(r[1]) === (prevMonth0 + 1));
+      const nominaRows = prevRows.filter(r => {
+        const amt = Number(r[7]) || 0;
+        if (amt <= 0 || isTransferRow(r)) return false;
+        const sub = String(r[3] || "").toLowerCase();
+        const desc = String(r[6] || "").toLowerCase();
+        return sub.includes("nomina") || sub.includes("nómina") || desc.includes("nomina") || desc.includes("nómina");
+      });
+
+      const nominaSum = nominaRows.reduce((s, r) => s + (Number(r[7]) || 0), 0);
+      if (nominaSum > 0) {
+        return { amount: Number(nominaSum.toFixed(2)), label: prevMonthLabel };
+      }
+
+      const totalPrevIncome = prevRows
+        .filter(r => (Number(r[7]) || 0) > 0 && !isTransferRow(r))
+        .reduce((s, r) => s + (Number(r[7]) || 0), 0);
+      return { amount: Number(totalPrevIncome.toFixed(2)), label: prevMonthLabel };
+    }
+
+    function setRule602020CategoryBucket(catKey, bucket) {
+      const cfg = getRule602020Config();
+      cfg.needsCategories = cfg.needsCategories.filter(c => c !== catKey);
+      cfg.wantsCategories = cfg.wantsCategories.filter(c => c !== catKey);
+      if (bucket === "needs") cfg.needsCategories.push(catKey);
+      if (bucket === "wants") cfg.wantsCategories.push(catKey);
+      saveState();
+      renderGoalsAndInterests();
+    }
+
     function renderGoalsAndInterests() {
       document.getElementById("goal-year-label").textContent = selectedYear;
       document.getElementById("interest-year-label").textContent = selectedYear;
@@ -3063,14 +3132,51 @@
 
       const yData = getYearData(selectedYear);
       const monthRows = getMonthTxRows(selectedYear, selectedMonth);
+      const cfg = getRule602020Config();
 
-      const baseMode = document.getElementById("rule602020-base-mode")?.value || "month_income";
+      const baseModeEl = document.getElementById("rule602020-base-mode");
+      const baseMode = baseModeEl?.value || "prev_month_nomina";
       const monthIncome = monthRows
         .filter(r => !isTransferRow(r) && (Number(r[7]) || 0) > 0)
         .reduce((s, r) => s + (Number(r[7]) || 0), 0);
 
-      const refNomina = Number(yData.prevDecNomina) || monthIncome;
-      const baseAmount = baseMode === "prev_dec_nomina" ? refNomina : monthIncome;
+      const prevNominaInfo = getPreviousMonthNomina(selectedYear, selectedMonth);
+      const refNomina = Number(yData.prevDecNomina) || prevNominaInfo.amount || monthIncome;
+
+      let baseAmount = prevNominaInfo.amount;
+      let baseSourceText = `Nómina de ${prevNominaInfo.label}`;
+      if (baseMode === "month_income") {
+        baseAmount = monthIncome;
+        baseSourceText = `Ingresos de ${MONTHS_ES[selectedMonth]} ${selectedYear}`;
+      } else if (baseMode === "prev_dec_nomina") {
+        baseAmount = refNomina;
+        baseSourceText = "Nómina base de referencia";
+      }
+
+      const configPanel = document.getElementById("rule602020-config-panel");
+      if (configPanel) {
+        const allCats = Object.keys(state.categories || {});
+        configPanel.innerHTML = `
+          <div style="font-size:0.82rem;font-weight:700;margin-bottom:8px;">Asigna cada categoría a 60% Necesidades, 20% Ocio o Excluir del cálculo:</div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px;">
+            ${allCats.map(catKey => {
+              const curBucket = cfg.needsCategories.includes(catKey)
+                ? "needs"
+                : (cfg.wantsCategories.includes(catKey) ? "wants" : "none");
+              return `
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:6px 8px;border:1px solid var(--border);border-radius:8px;background:var(--surface);">
+                  <span style="font-size:0.82rem;font-weight:600;">${escapeHtml(formatCategoryLabel(catKey))}</span>
+                  <select style="padding:3px 6px;font-size:0.78rem;" onchange="setRule602020CategoryBucket('${escapeAttr(catKey)}', this.value)">
+                    <option value="needs" ${curBucket === "needs" ? "selected" : ""}>60% Necesidades</option>
+                    <option value="wants" ${curBucket === "wants" ? "selected" : ""}>20% Ocio</option>
+                    <option value="none" ${curBucket === "none" ? "selected" : ""}>No incluir</option>
+                  </select>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        `;
+      }
 
       let needsSpent = 0;
       let wantsSpent = 0;
@@ -3088,9 +3194,9 @@
         if (isTransferRow(r) || amt >= 0) return;
 
         const absAmt = Math.abs(amt);
-        if (cat === "Ocio" || cat === "Compras") {
+        if (cfg.wantsCategories.includes(cat)) {
           wantsSpent += absAmt;
-        } else {
+        } else if (cfg.needsCategories.includes(cat)) {
           needsSpent += absAmt;
         }
       });
@@ -3103,8 +3209,11 @@
       const pct20W = target20Wants > 0 ? Math.round((wantsSpent / target20Wants) * 100) : 0;
       const pct20S = target20Save > 0 ? Math.round((actualSaved / target20Save) * 100) : 0;
 
+      const needsLabels = cfg.needsCategories.map(formatCategoryLabel).join(", ") || "Ninguna";
+      const wantsLabels = cfg.wantsCategories.map(formatCategoryLabel).join(", ") || "Ninguna";
+
       document.getElementById("rule602020-summary-line").innerHTML =
-        `Calculado sobre <strong>${formatEUR(baseAmount)}</strong> (${baseMode === "prev_dec_nomina" ? "Nómina base" : "Ingresos del mes"}).`;
+        `Calculado sobre <strong>${formatEUR(baseAmount)}</strong> (${escapeHtml(baseSourceText)}).`;
 
       document.getElementById("rule602020-grid").innerHTML = `
         <div class="rule-box">
@@ -3118,7 +3227,7 @@
           <div class="progress-track" style="height:10px;">
             <div class="progress-fill ${needsSpent > target60 ? "over" : ""}" style="width:${Math.min(100, pct60)}%"></div>
           </div>
-          <div class="kpi-sub">Fijos, Supermercado, Coche, Salud, Seguros</div>
+          <div class="kpi-sub">${escapeHtml(needsLabels)}</div>
         </div>
 
         <div class="rule-box">
@@ -3132,7 +3241,7 @@
           <div class="progress-track" style="height:10px;">
             <div class="progress-fill ${wantsSpent > target20Wants ? "over" : ""}" style="width:${Math.min(100, pct20W)}%"></div>
           </div>
-          <div class="kpi-sub">Ocio, Restaurantes, Bares, Vacaciones, Compras</div>
+          <div class="kpi-sub">${escapeHtml(wantsLabels)}</div>
         </div>
 
         <div class="rule-box">
@@ -3687,6 +3796,11 @@
       document.getElementById("tx-filter-tag").addEventListener("change", renderTransactions);
       document.getElementById("shared-scope-select").addEventListener("change", renderSharedExpenses);
       document.getElementById("rule602020-base-mode").addEventListener("change", renderGoalsAndInterests);
+      document.getElementById("btn-toggle-rule602020-config").addEventListener("click", () => {
+        const panel = document.getElementById("rule602020-config-panel");
+        if (!panel) return;
+        panel.style.display = panel.style.display === "none" ? "block" : "none";
+      });
 
       document.getElementById("btn-open-new-tx").addEventListener("click", () => openTxModal());
       document.getElementById("tx-sign").addEventListener("change", updateTxModalModeUI);
