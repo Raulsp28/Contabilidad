@@ -2065,13 +2065,42 @@
       return "";
     }
 
-    function getUnifiedAccountSummary(accKey, year = selectedYear, monthIdx = selectedMonth) {
+    function getUnifiedAccountSummary(accKey, year = selectedYear, monthIdx = selectedMonth, depth = 0) {
       const yData = getYearData(year);
       const mNum = monthIdx + 1;
       const monthHist = yData.accountsHistory.find(r => Number(r.month) === mNum) || {};
+      const hasInitBal = state.initialBalances &&
+        Object.prototype.hasOwnProperty.call(state.initialBalances, accKey) &&
+        state.initialBalances[accKey] !== "" &&
+        state.initialBalances[accKey] !== null &&
+        Number(state.initialBalances[accKey]) !== 0;
       const initBal = Number((state.initialBalances || {})[accKey]) || 0;
       const hasHistValue = Object.prototype.hasOwnProperty.call(monthHist, accKey) && Number(monthHist[accKey]) !== 0;
-      const baseHistBalance = hasHistValue ? Number(monthHist[accKey]) : initBal;
+
+      let baseHistBalance = 0;
+      if (hasHistValue) {
+        baseHistBalance = Number(monthHist[accKey]);
+      } else if (depth < 24) {
+        let prevY = Number(year);
+        let prevM = Number(monthIdx) - 1;
+        if (prevM < 0) {
+          prevM = 11;
+          prevY -= 1;
+        }
+        const prevYearObj = (state.years || {})[String(prevY)];
+        const prevHasHist = prevYearObj && Array.isArray(prevYearObj.accountsHistory) &&
+          prevYearObj.accountsHistory.some(r => Number(r.month) === (prevM + 1) && Number(r[accKey]) !== 0);
+        const prevHasTx = prevYearObj && Array.isArray(prevYearObj.tx) &&
+          prevYearObj.tx.some(r => Number(r[1]) === (prevM + 1) && resolveAccountFromMethod(r[4]).toLowerCase() === String(accKey).toLowerCase());
+
+        if (prevHasHist || prevHasTx || hasInitBal) {
+          baseHistBalance = getUnifiedAccountSummary(accKey, prevY, prevM, depth + 1).bankBalance;
+        } else {
+          baseHistBalance = initBal;
+        }
+      } else {
+        baseHistBalance = initBal;
+      }
 
       const linkedMethods = Object.entries(state.methodAccountLinks || {})
         .filter(([, targetAcc]) => String(targetAcc).toLowerCase() === String(accKey).toLowerCase())
