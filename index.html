@@ -2078,7 +2078,9 @@
       const hasHistValue = Object.prototype.hasOwnProperty.call(monthHist, accKey) && Number(monthHist[accKey]) !== 0;
 
       let baseHistBalance = 0;
-      if (hasHistValue) {
+      if (hasInitBal) {
+        baseHistBalance = initBal;
+      } else if (hasHistValue) {
         baseHistBalance = Number(monthHist[accKey]);
       } else if (depth < 24) {
         let prevY = Number(year);
@@ -2093,13 +2095,13 @@
         const prevHasTx = prevYearObj && Array.isArray(prevYearObj.tx) &&
           prevYearObj.tx.some(r => Number(r[1]) === (prevM + 1) && resolveAccountFromMethod(r[4]).toLowerCase() === String(accKey).toLowerCase());
 
-        if (prevHasHist || prevHasTx || hasInitBal) {
+        if (prevHasHist || prevHasTx) {
           baseHistBalance = getUnifiedAccountSummary(accKey, prevY, prevM, depth + 1).bankBalance;
         } else {
-          baseHistBalance = initBal;
+          baseHistBalance = 0;
         }
       } else {
-        baseHistBalance = initBal;
+        baseHistBalance = 0;
       }
 
       const linkedMethods = Object.entries(state.methodAccountLinks || {})
@@ -2616,7 +2618,7 @@
         }
         let rowTotal = 0;
         const cells = accKeys.map(k => {
-          const val = Number(rowObj[k]) || 0;
+          const val = getUnifiedAccountSummary(k, selectedYear, mIdx).bankBalance;
           rowTotal += val;
           return `<td class="num">
             <input type="number" step="0.01" class="cell-num-input" value="${val || ""}" placeholder="0"
@@ -2710,7 +2712,16 @@
         rowObj = { month: monthNum, monthName: MONTHS_ES[monthNum - 1] };
         yData.accountsHistory.push(rowObj);
       }
-      rowObj[accKey] = parseFloat(val) || 0;
+      const targetVal = parseFloat(val) || 0;
+      const monthRows = getMonthTxRows(selectedYear, monthNum - 1);
+      const directDelta = monthRows.reduce((sum, r) => {
+        const resolvedAcc = resolveAccountFromMethod(String(r[4] || ""));
+        if (resolvedAcc && resolvedAcc.toLowerCase() === String(accKey).toLowerCase()) {
+          return sum + (Number(r[7]) || 0);
+        }
+        return sum;
+      }, 0);
+      rowObj[accKey] = Number((targetVal - directDelta).toFixed(2));
       saveState();
       renderAccountsHistory();
       renderDashboard();
