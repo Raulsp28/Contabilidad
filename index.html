@@ -940,7 +940,14 @@
       "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
       "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"
     ];
-    const STORAGE_KEY = "contabilidad_personal_state_v2";
+    // Claves originales compatibles con versiones anteriores y Contabilidad_Sync.json
+    const STORAGE_KEY = "contabilidad_2026_state_v1";
+    const LEGACY_KEYS = [
+      "contabilidad_2026_state_v1",
+      "contabilidad_2026_v1",
+      "contabilidad_personal_state_v2",
+      "contabilidad_state"
+    ];
     const NAV_STORAGE_KEY = "contabilidad_nav_state_v1";
 
     let selectedYear = new Date().getFullYear();
@@ -955,9 +962,10 @@
       const currY = String(new Date().getFullYear());
       const nextY = String(new Date().getFullYear() + 1);
       const base = {
-        lastUpdated: new Date().toISOString(),
+        lastUpdated: "",
         theme: "light",
         gdriveClientId: "",
+        driveClientId: "",
         accountKeys: ["Caixabank", "Bbva", "Openbank", "Trade Rep", "Efectivo"],
         initialBalances: { "Caixabank": 0, "Bbva": 0, "Openbank": 0, "Trade Rep": 0, "Efectivo": 0 },
         visibleAccountsInTx: ["Caixabank", "Bbva", "Openbank", "Trade Rep", "Efectivo"],
@@ -1012,6 +1020,35 @@
       return base;
     }
 
+    function normalizeImportedState(rawObj) {
+      const def = getDefaultState();
+      if (!rawObj || typeof rawObj !== "object") return def;
+
+      const merged = Object.assign({}, def, rawObj);
+
+      // Compatibilidad con nombres alternativos en Contabilidad_Sync.json
+      if (!merged.gdriveClientId && rawObj.driveClientId) merged.gdriveClientId = rawObj.driveClientId;
+      if (!merged.driveClientId && merged.gdriveClientId) merged.driveClientId = merged.gdriveClientId;
+      if (Array.isArray(rawObj.accounts) && rawObj.accounts.length && (!rawObj.accountKeys || !rawObj.accountKeys.length)) {
+        merged.accountKeys = rawObj.accounts;
+      }
+      if (!merged.years || typeof merged.years !== "object") merged.years = {};
+
+      // Si el JSON antiguo tenía transactions o accountsHistory en la raíz, migrarlo al año actual
+      if (Array.isArray(rawObj.transactions) && rawObj.transactions.length) {
+        const yStr = String(new Date().getFullYear());
+        const yData = ensureYearStructure(merged, yStr);
+        if (!yData.transactions.length) yData.transactions = rawObj.transactions;
+      }
+
+      if (!Object.keys(merged.years).length) {
+        ensureYearStructure(merged, String(new Date().getFullYear()));
+      } else {
+        Object.keys(merged.years).forEach(y => ensureYearStructure(merged, y));
+      }
+      return merged;
+    }
+
     function ensureYearStructure(st, yearStr) {
       if (!st.years) st.years = {};
       if (!st.years[yearStr]) {
@@ -1029,31 +1066,63 @@
           }))
         };
       }
+      if (!Array.isArray(st.years[yearStr].transactions)) st.years[yearStr].transactions = [];
+      if (!Array.isArray(st.years[yearStr].accountsHistory)) st.years[yearStr].accountsHistory = [];
+      if (!Array.isArray(st.years[yearStr].interests)) st.years[yearStr].interests = [];
       return st.years[yearStr];
     }
 
     let state = loadState();
 
     function loadState() {
-      try {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) {
+      // Buscar en cualquiera de las claves históricas de localStorage para no perder datos previos
+      let bestParsed = null;
+      let bestScore = -1;
+
+      for (const k of LEGACY_KEYS) {
+        try {
+          const raw = localStorage.getItem(k);
+          if (!raw) continue;
           const parsed = JSON.parse(raw);
-          const def = getDefaultState();
-          const merged = Object.assign({}, def, parsed);
-          if (!merged.years || !Object.keys(merged.years).length) {
-            ensureYearStructure(merged, String(new Date().getFullYear()));
+          if (!parsed || typeof parsed !== "object") continue;
+          let txCount = 0;
+          if (parsed.years) {
+            Object.values(parsed.years).forEach(y => {
+              if (y && Array.isArray(y.transactions)) txCount += y.transactions.length;
+            });
           }
-          return merged;
-        }
-      } catch (e) {}
-      return getDefaultState();
+          const score = txCount * 10 + (parsed.gdriveClientId || parsed.driveClientId ? 5 : 0) + (parsed.lastUpdated ? 1 : 0);
+          if (score > bestScore) {
+            bestScore = score;
+            bestParsed = parsed;
+          }
+        } catch (e) {}
+      }
+
+      // También revisar cualquier otra clave de localStorage que contenga Contabilidad / years
+      if (!bestParsed) {
+        try {
+          for (let i = 0; i < localStorage.length; i++) {
+            const key = localStorage.key(i);
+            const val = localStorage.getItem(key);
+            if (val && val.includes('"years"') && val.includes('"transactions"')) {
+              bestParsed = JSON.parse(val);
+              break;
+            }
+          }
+        } catch (e) {}
+      }
+
+      return bestParsed ? normalizeImportedState(bestParsed) : getDefaultState();
     }
 
     function saveState(updateTimestamp = true, triggerDrive = false) {
       if (updateTimestamp) state.lastUpdated = new Date().toISOString();
+      state.driveClientId = state.gdriveClientId || "";
+      const serialized = JSON.stringify(state);
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        localStorage.setItem(STORAGE_KEY, serialized);
+        localStorage.setItem("contabilidad_personal_state_v2", serialized);
       } catch (e) {}
       if (triggerDrive && googleAccessToken) {
         pushToGoogleDrive().catch(() => {});
@@ -2129,12 +2198,13 @@
 
     // GOOGLE DRIVE SYNC
     function connectGoogleDrive(interactive = true) {
-      const cid = (document.getElementById("gdrive-client-id-input")?.value || state.gdriveClientId || "").trim();
+      const cid = (document.getElementById("gdrive-client-id-input")?.value || state.gdriveClientId || state.driveClientId || "").trim();
       if (!cid) {
         showToast("Introduce tu Google Client ID en Datos y Drive");
         return;
       }
       state.gdriveClientId = cid;
+      state.driveClientId = cid;
       saveState(false, false);
 
       if (!window.google || !google.accounts || !google.accounts.oauth2) {
@@ -2143,7 +2213,7 @@
       }
       const tokenClient = google.accounts.oauth2.initTokenClient({
         client_id: cid,
-        scope: "https://www.googleapis.com/auth/drive.file",
+        scope: "https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.readonly",
         callback: async (resp) => {
           if (resp && resp.access_token) {
             googleAccessToken = resp.access_token;
@@ -2152,16 +2222,21 @@
           }
         }
       });
-      tokenClient.requestAccessToken({ prompt: interactive ? "consent" : "" });
+      tokenClient.requestAccessToken({ prompt: interactive ? "" : "none" });
     }
 
     async function findDriveSyncFile() {
       const q = encodeURIComponent("name='Contabilidad_Sync.json' and trashed=false");
-      const res = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,modifiedTime)`, {
+      const res = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=modifiedTime desc&fields=files(id,name,modifiedTime)`, {
         headers: { Authorization: `Bearer ${googleAccessToken}` }
       });
       const data = await res.json();
       return (data.files && data.files[0]) || null;
+    }
+
+    function countTotalTransactions(st) {
+      if (!st || !st.years) return 0;
+      return Object.values(st.years).reduce((acc, y) => acc + ((y && Array.isArray(y.transactions)) ? y.transactions.length : 0), 0);
     }
 
     async function syncWithGoogleDrive() {
@@ -2177,15 +2252,25 @@
         const res = await fetch(`https://www.googleapis.com/drive/v3/files/${driveFileId}?alt=media`, {
           headers: { Authorization: `Bearer ${googleAccessToken}` }
         });
-        const remoteState = await res.json();
-        const remoteTime = new Date(remoteState.lastUpdated || 0).getTime();
+        const rawRemote = await res.json();
+        const remoteState = normalizeImportedState(rawRemote);
+
+        const localTxCount = countTotalTransactions(state);
+        const remoteTxCount = countTotalTransactions(remoteState);
+        const remoteTime = new Date(remoteState.lastUpdated || file.modifiedTime || 0).getTime();
         const localTime = new Date(state.lastUpdated || 0).getTime();
 
-        if (remoteTime > localTime) {
-          state = Object.assign({}, getDefaultState(), remoteState);
+        // Si local está vacío (0 movimientos) y Drive tiene datos, o si Drive es más reciente, descargar de Drive
+        if ((localTxCount === 0 && remoteTxCount > 0) || remoteTime > localTime) {
+          const savedCid = state.gdriveClientId || remoteState.gdriveClientId;
+          state = remoteState;
+          if (savedCid) {
+            state.gdriveClientId = savedCid;
+            state.driveClientId = savedCid;
+          }
           saveState(false, false);
           renderAll();
-          showToast("Datos actualizados desde Google Drive");
+          showToast("Datos recuperados desde Google Drive");
         } else {
           await pushToGoogleDrive();
           showToast("Sincronizado con Google Drive");
@@ -2218,7 +2303,10 @@
     }
 
     async function pullFromGoogleDriveForce() {
-      if (!googleAccessToken) return;
+      if (!googleAccessToken) {
+        connectGoogleDrive(true);
+        return;
+      }
       const file = await findDriveSyncFile();
       if (!file) {
         showToast("No se encontró Contabilidad_Sync.json en Drive");
@@ -2228,8 +2316,13 @@
       const res = await fetch(`https://www.googleapis.com/drive/v3/files/${driveFileId}?alt=media`, {
         headers: { Authorization: `Bearer ${googleAccessToken}` }
       });
-      const remoteState = await res.json();
-      state = Object.assign({}, getDefaultState(), remoteState);
+      const rawRemote = await res.json();
+      const savedCid = state.gdriveClientId;
+      state = normalizeImportedState(rawRemote);
+      if (savedCid && !state.gdriveClientId) {
+        state.gdriveClientId = savedCid;
+        state.driveClientId = savedCid;
+      }
       saveState(false, false);
       renderAll();
       showToast("Copia descargada desde Drive");
@@ -2529,7 +2622,7 @@
         reader.onload = (ev) => {
           try {
             const parsed = JSON.parse(ev.target.result);
-            state = Object.assign({}, getDefaultState(), parsed);
+            state = normalizeImportedState(parsed);
             saveState(true, false);
             renderAll();
             showToast("JSON importado correctamente");
