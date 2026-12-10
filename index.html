@@ -3029,13 +3029,30 @@
       treeEl.innerHTML = catKeys.map(catKey => {
         const subs = state.categories[catKey] || [];
         return `
-          <div class="card" style="margin-bottom:0;">
+          <div class="card" style="margin-bottom:0;" id="cat-card-${escapeAttr(catKey)}">
             <div class="card-header">
               <strong>${escapeHtml(formatCategoryLabel(catKey))}</strong>
-              <button type="button" class="btn btn-sm" onclick="addSubcategoryPrompt('${escapeAttr(catKey)}')">+ Subcategoría</button>
+              <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-xs" onclick="addSubcategoryPrompt('${escapeAttr(catKey)}')">+ Subcat.</button>
+                <button type="button" class="btn btn-xs" onclick="renameCategoryPrompt('${escapeAttr(catKey)}')" title="Renombrar categoría">✎</button>
+                <button type="button" class="btn btn-xs btn-danger" onclick="requestDeleteCategory('${escapeAttr(catKey)}')" title="Borrar categoría">🗑</button>
+              </div>
+            </div>
+            <div id="cat-del-confirm-${escapeAttr(catKey)}" style="display:none;margin-bottom:8px;padding:7px 9px;border-radius:8px;background:var(--danger-bg);border:1px solid var(--danger);font-size:0.8rem;align-items:center;justify-content:space-between;gap:6px;">
+              <span>¿Borrar categoría <strong>${escapeHtml(formatCategoryLabel(catKey))}</strong>?</span>
+              <div style="display:flex;gap:5px;">
+                <button type="button" class="btn btn-xs btn-danger" onclick="confirmDeleteCategory('${escapeAttr(catKey)}')">Sí, borrar</button>
+                <button type="button" class="btn btn-xs" onclick="cancelDeleteCategory('${escapeAttr(catKey)}')">No</button>
+              </div>
             </div>
             <div style="display:flex;flex-wrap:wrap;gap:6px;">
-              ${subs.map(s => `<span class="badge badge-tag">${escapeHtml(s)}</span>`).join("")}
+              ${subs.map((s, sIdx) => `
+                <span class="badge badge-tag" style="display:inline-flex;align-items:center;gap:5px;padding:4px 8px;">
+                  <span>${escapeHtml(s)}</span>
+                  <button type="button" style="border:none;background:transparent;color:var(--primary);cursor:pointer;font-size:0.75rem;padding:0 2px;" onclick="renameSubcategoryPrompt('${escapeAttr(catKey)}', ${sIdx})" title="Renombrar subcategoría">✎</button>
+                  <button type="button" style="border:none;background:transparent;color:var(--danger);cursor:pointer;font-size:0.78rem;font-weight:800;padding:0 2px;" onclick="deleteSubcategory('${escapeAttr(catKey)}', ${sIdx})" title="Eliminar subcategoría">✕</button>
+                </span>
+              `).join("")}
             </div>
           </div>
         `;
@@ -3106,6 +3123,100 @@
       state.categories[catKey].push(sub.trim());
       saveState();
       renderAnnualAndCategories();
+      showToast(`Subcategoría "${sub.trim()}" añadida`);
+    }
+
+    function renameCategoryPrompt(oldCatKey) {
+      const currentLabel = formatCategoryLabel(oldCatKey);
+      const nextName = prompt(`Nuevo nombre para la categoría "${currentLabel}":`, currentLabel);
+      if (!nextName || !nextName.trim()) return;
+      const newKey = nextName.trim().replace(/\s+/g, "_");
+      if (newKey === oldCatKey) return;
+      if (state.categories[newKey]) {
+        showToast("Ya existe una categoría con ese nombre");
+        return;
+      }
+
+      const rebuilt = {};
+      Object.keys(state.categories || {}).forEach(k => {
+        if (k === oldCatKey) {
+          rebuilt[newKey] = state.categories[oldCatKey];
+        } else {
+          rebuilt[k] = state.categories[k];
+        }
+      });
+      state.categories = rebuilt;
+
+      Object.values(state.years || {}).forEach(yObj => {
+        (yObj.tx || []).forEach(row => {
+          if (row[2] === oldCatKey) row[2] = newKey;
+        });
+      });
+
+      if (state.rule602020Config) {
+        state.rule602020Config.needsCategories = (state.rule602020Config.needsCategories || []).map(c => c === oldCatKey ? newKey : c);
+        state.rule602020Config.wantsCategories = (state.rule602020Config.wantsCategories || []).map(c => c === oldCatKey ? newKey : c);
+      }
+
+      saveState();
+      renderAll();
+      showToast(`Categoría renombrada a "${formatCategoryLabel(newKey)}"`);
+    }
+
+    function requestDeleteCategory(catKey) {
+      const box = document.getElementById(`cat-del-confirm-${catKey}`);
+      if (box) box.style.display = "flex";
+    }
+
+    function cancelDeleteCategory(catKey) {
+      const box = document.getElementById(`cat-del-confirm-${catKey}`);
+      if (box) box.style.display = "none";
+    }
+
+    function confirmDeleteCategory(catKey) {
+      const keys = Object.keys(state.categories || {});
+      if (keys.length <= 1) {
+        showToast("Debe quedar al menos una categoría");
+        return;
+      }
+      delete state.categories[catKey];
+      if (state.rule602020Config) {
+        state.rule602020Config.needsCategories = (state.rule602020Config.needsCategories || []).filter(c => c !== catKey);
+        state.rule602020Config.wantsCategories = (state.rule602020Config.wantsCategories || []).filter(c => c !== catKey);
+      }
+      saveState();
+      renderAll();
+      showToast(`Categoría "${formatCategoryLabel(catKey)}" eliminada`);
+    }
+
+    function renameSubcategoryPrompt(catKey, subIdx) {
+      const subs = state.categories?.[catKey];
+      if (!Array.isArray(subs) || subs[subIdx] === undefined) return;
+      const oldSub = subs[subIdx];
+      const nextSub = prompt(`Nuevo nombre para la subcategoría "${oldSub}":`, oldSub);
+      if (!nextSub || !nextSub.trim() || nextSub.trim() === oldSub) return;
+      const cleanSub = nextSub.trim();
+      subs[subIdx] = cleanSub;
+
+      Object.values(state.years || {}).forEach(yObj => {
+        (yObj.tx || []).forEach(row => {
+          if (row[2] === catKey && row[3] === oldSub) row[3] = cleanSub;
+        });
+      });
+
+      saveState();
+      renderAll();
+      showToast(`Subcategoría renombrada a "${cleanSub}"`);
+    }
+
+    function deleteSubcategory(catKey, subIdx) {
+      const subs = state.categories?.[catKey];
+      if (!Array.isArray(subs) || subs[subIdx] === undefined) return;
+      const removed = subs[subIdx];
+      subs.splice(subIdx, 1);
+      saveState();
+      renderAll();
+      showToast(`Subcategoría "${removed}" eliminada`);
     }
 
     /* 6. RENDER AHORRO (60/20/20 + META ANUAL) E INTERESES */
